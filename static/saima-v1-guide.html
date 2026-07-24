@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>赛马计划画布 v1｜手动连线使用指南</title>
+  <style>
+    :root{
+      --ink:#172033;--muted:#667085;--line:#dce3ee;--soft:#f5f7fb;--paper:#fff;
+      --navy:#173a67;--blue:#2563eb;--orange:#ea580c;--green:#0f8a61;--red:#b42318;
+      --violet:#7357c7;--shadow:0 18px 45px rgba(24,41,75,.10);--radius:18px;
+    }
+    *{box-sizing:border-box} html{scroll-behavior:smooth}
+    body{margin:0;color:var(--ink);background:radial-gradient(circle at 7% 0%,rgba(37,99,235,.08),transparent 30rem),radial-gradient(circle at 95% 9%,rgba(234,88,12,.08),transparent 26rem),#f7f8fb;font-family:"Segoe UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;line-height:1.68}
+    a{color:inherit}.topbar{position:sticky;top:0;z-index:20;min-height:58px;display:flex;align-items:center;justify-content:space-between;gap:18px;padding:9px 28px;color:#fff;background:rgba(20,42,73,.96);border-bottom:1px solid rgba(255,255,255,.14);backdrop-filter:blur(12px)}
+    .brand{display:flex;align-items:center;gap:11px;font-size:14px;font-weight:800}.brand-mark{width:31px;height:31px;border-radius:9px;display:grid;place-items:center;background:linear-gradient(145deg,#ffb267,#ea580c);box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}
+    .actions{display:flex;gap:9px}.actions a,.actions button{min-height:35px;display:inline-flex;align-items:center;justify-content:center;padding:0 13px;color:#fff;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.22);border-radius:9px;text-decoration:none;cursor:pointer;font:inherit}.actions .primary{background:#fff;color:var(--navy);font-weight:800}
+    .shell{width:min(1480px,100%);margin:auto;display:grid;grid-template-columns:236px minmax(0,1fr);gap:32px;padding:34px 32px 80px}.side{position:sticky;top:88px;align-self:start;padding:18px 14px;background:rgba(255,255,255,.88);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 30px rgba(24,41,75,.07)}.side-title{padding:0 10px 9px;font-size:12px;font-weight:800;color:#8a94a6;letter-spacing:.12em}.side nav{display:grid;gap:3px}.side a{padding:9px 10px;border-radius:9px;color:#526078;font-size:13px;text-decoration:none}.side a:hover,.side a[aria-current="true"]{color:var(--navy);background:#eef4ff;font-weight:800}
+    main{min-width:0}.hero{position:relative;overflow:hidden;padding:46px;color:#fff;background:linear-gradient(125deg,rgba(16,45,80,.98),rgba(31,73,125,.95) 58%,rgba(72,70,132,.93));border-radius:26px;box-shadow:var(--shadow)}.hero:before{content:"";position:absolute;width:420px;height:420px;right:-160px;top:-190px;border:1px solid rgba(255,255,255,.16);border-radius:50%}.eyebrow{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:800;color:#c9d9f6;letter-spacing:.08em}.eyebrow:before{content:"";width:26px;height:2px;background:#ff9c51}h1{max-width:900px;margin:17px 0 14px;font-size:clamp(34px,4.3vw,60px);line-height:1.08;letter-spacing:-.045em}.hero-lead{position:relative;max-width:840px;margin:0;color:#d9e5f5;font-size:17px}.hero-grid{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:32px;max-width:900px}.metric{padding:16px 18px;border:1px solid rgba(255,255,255,.17);border-radius:14px;background:rgba(255,255,255,.07)}.metric strong{display:block;font-size:22px}.metric span{display:block;margin-top:2px;color:#cbd8eb;font-size:12px}
+    section{scroll-margin-top:84px;margin-top:28px}.panel{padding:30px;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 10px 28px rgba(24,41,75,.055)}.section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:22px}.kicker{margin:0 0 5px;color:var(--blue);font-size:12px;font-weight:900;letter-spacing:.13em}h2{margin:0;font-size:28px;line-height:1.22;letter-spacing:-.025em}h3{margin:0 0 10px;font-size:18px}p{margin:0 0 13px}.muted{color:var(--muted)}code{font-family:Consolas,monospace;color:#153967;background:#edf4ff;border:1px solid #d5e4fb;border-radius:6px;padding:2px 6px;font-size:.92em}
+    .callout{display:grid;grid-template-columns:auto 1fr;gap:14px;padding:18px 20px;border-radius:14px;background:#fff8f1;border:1px solid #fed7aa}.callout-icon{width:34px;height:34px;display:grid;place-items:center;border-radius:10px;color:#fff;background:var(--orange);font-weight:900}.callout strong{display:block;color:#9a3412;margin-bottom:3px}.callout p:last-child{margin:0}.info{background:#f2f7ff;border-color:#cfe0fb}.info .callout-icon{background:var(--blue)}.info strong{color:#164e86}.danger{background:#fff5f4;border-color:#f5c2be}.danger .callout-icon{background:var(--red)}.danger strong{color:#8e221a}
+    .workflow{overflow:auto;padding:7px 2px 10px}.rail{min-width:1040px;display:grid;grid-template-columns:repeat(5,minmax(184px,1fr));gap:15px}.phase{position:relative;padding:16px;border:1px solid var(--line);border-radius:15px;background:#fbfcff}.phase:not(:last-child):after{content:"→";position:absolute;right:-14px;top:50%;z-index:2;width:25px;height:25px;display:grid;place-items:center;color:var(--blue);background:#fff;border:1px solid #cbd8ee;border-radius:50%;font-weight:900}.phase b{display:block;margin-bottom:8px}.node{margin-top:8px;padding:9px 10px;border:1px solid #dce5f3;border-radius:9px;background:#fff;font-size:12px;font-weight:800}.node.analysis{color:#1e4c87;background:#f5f9ff;border-style:dashed}.node.doc{color:#086044;background:#effbf5}.legend{margin-top:13px;color:var(--muted);font-size:12px}
+    .steps{display:grid;gap:16px}.step{display:grid;grid-template-columns:54px minmax(0,1fr);gap:17px;padding:21px;border:1px solid var(--line);border-radius:16px;background:#fff}.step-no{width:48px;height:48px;display:grid;place-items:center;border-radius:14px;color:#fff;background:linear-gradient(145deg,var(--navy),var(--blue));font-weight:900}.step h3{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:7px}.ui{display:inline-flex;padding:2px 8px;border-radius:6px;color:#9a3412;background:#fff0e4;font-size:12px;font-weight:900}.step-meta{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:13px}.step-meta div{padding:12px 14px;border-radius:11px;background:var(--soft);font-size:13px}.step-meta b{display:block;margin-bottom:3px;color:#34415a}
+    .cards,.two-col,.three-col{display:grid;gap:16px}.cards{grid-template-columns:repeat(4,minmax(0,1fr))}.two-col{grid-template-columns:repeat(2,minmax(0,1fr))}.three-col{grid-template-columns:repeat(3,minmax(0,1fr))}.card{padding:19px;border:1px solid var(--line);border-radius:14px;background:#fbfcfe}.card h3{font-size:17px}.tag{display:inline-flex;margin-bottom:10px;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:900}.tag.self{color:#086044;background:#dcfce7}.tag.ref{color:#5d506e;background:#f0eaff}.tag.pending{color:#9a3412;background:#ffedd5}.tag.block{color:#8e221a;background:#fee4e2}.check{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:8px}.check li{position:relative;padding-left:24px;color:#44516a}.check li:before{content:"✓";position:absolute;left:0;top:2px;width:17px;height:17px;display:grid;place-items:center;border-radius:50%;color:#fff;background:var(--green);font-size:10px;font-weight:900}
+    .table-wrap{overflow:auto;border:1px solid var(--line);border-radius:13px}table{width:100%;border-collapse:collapse;min-width:760px;background:#fff;font-size:13px}th,td{padding:13px 15px;text-align:left;vertical-align:top;border-bottom:1px solid #e7ebf2}th{color:#394762;background:#f5f7fb;font-size:12px}tr:last-child td{border-bottom:0}.path{font-family:Consolas,monospace;font-size:12px;color:#385272}
+    .candidate{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:stretch}.version{padding:17px;border:1px solid var(--line);border-radius:13px;background:#fbfcfe}.version.new{border-color:#a9d8c4;background:#f2fbf7}.arrow{display:grid;place-items:center;color:var(--blue);font-size:24px;font-weight:900}.diff{margin-top:10px;display:grid;gap:6px;font-size:13px}.minus{padding:7px 9px;color:#8e221a;background:#fff0ef;border-radius:7px}.plus{padding:7px 9px;color:#086044;background:#e9f9f1;border-radius:7px}
+    details{border:1px solid var(--line);border-radius:12px;background:#fff}details+details{margin-top:9px}summary{cursor:pointer;padding:14px 16px;font-weight:800;color:#34415a}details p,details ul{margin:0;padding:0 16px 15px 38px;color:var(--muted)}.cta{display:flex;align-items:center;justify-content:space-between;gap:22px;padding:28px;color:#fff;background:linear-gradient(125deg,#173a67,#255b99);border-radius:18px}.cta h2{font-size:24px}.cta p{margin:5px 0 0;color:#d3e1f2}.cta a{flex:none;padding:11px 16px;border-radius:10px;background:#fff;color:var(--navy);font-weight:900;text-decoration:none}footer{padding:26px 0 0;color:#8993a5;font-size:12px;text-align:center}
+    @media(max-width:1100px){.shell{grid-template-columns:1fr;padding:24px}.side{display:none}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.three-col{grid-template-columns:1fr}}
+    @media(max-width:720px){.topbar{padding:9px 14px}.actions button{display:none}.shell{padding:14px 12px 54px}.hero{padding:30px 22px;border-radius:19px}.hero-grid,.cards,.two-col,.step-meta,.candidate{grid-template-columns:1fr}.arrow{transform:rotate(90deg)}.panel{padding:21px}.step{grid-template-columns:1fr}.cta{align-items:flex-start;flex-direction:column}h1{font-size:38px}}
+    @media print{.topbar,.side{display:none!important}body{background:#fff}.shell{display:block;width:100%;padding:0}.hero,.panel,.cta{box-shadow:none;break-inside:avoid}.panel{border-color:#bbc3cf}a{text-decoration:none}}
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">赛</span><span>Infinite Canvas · 赛马计划画布 v1</span></div>
+    <div class="actions"><button id="printGuide" type="button">打印 / 保存 PDF</button><a class="primary" href="/static/canvas-list.html?v=2026.07.17.1784888234">进入画布列表</a></div>
+  </header>
+
+  <div class="shell">
+    <aside class="side">
+      <div class="side-title">使用说明</div>
+      <nav>
+        <a href="#principle">工作方式</a><a href="#workflow">四条核心链路</a><a href="#steps">逐步操作</a>
+        <a href="#formats">支持的文件</a><a href="#boundaries">来源边界</a><a href="#versions">候选与版本</a>
+        <a href="#compat">兼容与 AI</a><a href="#troubleshooting">故障排查</a>
+      </nav>
+    </aside>
+
+    <main>
+      <section class="hero" aria-labelledby="page-title">
+        <div class="eyebrow">MANUAL WIRING · SAIMA-V1</div>
+        <h1 id="page-title">素材逐个拖入，靠连线决定分析什么</h1>
+        <p class="hero-lead">这版赛马画布不再要求一次性导入整个产品目录，也不会自动跑完整流程。每个素材、分组、分析节点和产品文档都留在画布上；你手动选择素材、建立连线、查看结果，再决定是否接受候选版本。</p>
+        <div class="hero-grid">
+          <div class="metric"><strong>逐个导入</strong><span>Word、Excel、PDF、图片等分别成为素材节点</span></div>
+          <div class="metric"><strong>手动连线</strong><span>只有连到分析节点的素材才参与本次分析</span></div>
+          <div class="metric"><strong>人工接受</strong><span>AI 新结果先成为候选，不直接覆盖正式文档</span></div>
+        </div>
+      </section>
+
+      <section id="principle" class="panel">
+        <div class="section-head"><div><p class="kicker">START HERE</p><h2>先理解三个操作原则</h2></div></div>
+        <div class="cards">
+          <article class="card"><span class="tag self">1 · 素材可见</span><h3>一个文件，一个节点</h3><p class="muted">把文件拖到空白画布。原文件不移动、不重命名、不修改；系统保存工作副本并记录来源。</p></article>
+          <article class="card"><span class="tag pending">2 · 范围可选</span><h3>分组不是自动分析</h3><p class="muted">先框选素材并分组，再标明“我品原链接、证据、竞品、市场、搜索结果”等用途。只有手动连线后才进入分析。</p></article>
+          <article class="card"><span class="tag ref">3 · 判断可审</span><h3>节点输出都是草稿</h3><p class="muted">双击节点查看完整内容、证据与缺口。AI 生成内容默认待复核，可继续人工调整。</p></article>
+          <article class="card"><span class="tag block">4 · 替换可控</span><h3>候选不等于正式版</h3><p class="muted">补充分析先显示新旧差异。只有点击“接受候选”后，产品介绍文档才切换到新版本。</p></article>
+        </div>
+        <div class="callout info" style="margin-top:18px"><div class="callout-icon">i</div><div><strong>从这里进入</strong><p>启动本机版后打开 <code>http://127.0.0.1:3000/</code>，进入“画布列表”，新建“赛马计划画布”。新画布默认是空白的，按项目需要逐步搭建即可。</p></div></div>
+      </section>
+
+      <section id="workflow" class="panel">
+        <div class="section-head"><div><p class="kicker">WORKFLOW</p><h2>四条核心链路怎么连</h2></div></div>
+        <div class="workflow"><div class="rail">
+          <div class="phase"><b>① 拖入素材</b><div class="node">文件素材节点</div><div class="node">图片素材节点</div></div>
+          <div class="phase"><b>② 人工分组</b><div class="node">我品原链接图</div><div class="node">证据 / 竞品 / 市场 / 搜索结果</div></div>
+          <div class="phase"><b>③ 选择分析</b><div class="node analysis">产品解析</div><div class="node analysis">证据补充 / 竞品分析 / 视觉分析</div></div>
+          <div class="phase"><b>④ 检查候选</b><div class="node">摘要、证据与缺口</div><div class="node">新旧差异 Diff</div></div>
+          <div class="phase"><b>⑤ 人工确认</b><div class="node doc">产品介绍文档</div><div class="node doc">已接受版本</div></div>
+        </div></div>
+        <p class="legend">画布连线表达证据与推导关系，不会因为你刚拖入文件就自动运行整套赛马流程。</p>
+        <div class="two-col" style="margin-top:18px">
+          <article class="card"><span class="tag self">我品主链</span><h3>原链接图片 → 产品解析 → 产品介绍文档</h3><p>将原有链接的主图、SKU 图、详情页截图打成“我品原链接”组，连入“产品解析”节点；运行后生成结构化产品介绍候选，再连到产品介绍文档。</p></article>
+          <article class="card"><span class="tag self">证据补充链</span><h3>证明材料 → 文档 / 证据补充 → 文档</h3><p>检测报告、专利证明、注册证、说明书既可以直接连到产品介绍文档并执行“补充”，也可以先连到“证据补充”节点，再把候选送入文档。</p></article>
+          <article class="card"><span class="tag ref">竞品与市场链</span><h3>竞品 / 市场分组 → 竞品分析</h3><p>把竞品链接图、竞品文案、市场报告等按来源打组，连接“竞品分析”节点。输出用于寻找可借鉴表达和差异机会，不补写我品事实。</p></article>
+          <article class="card"><span class="tag ref">视觉参考链</span><h3>关键词搜索结果截图 → 视觉分析</h3><p>拖入产品关键词搜索结果页的主图截图，标为“搜索结果”，连入“视觉分析”节点，得到构图、色彩、光感、信息组件和同质化风险。</p></article>
+        </div>
+      </section>
+
+      <section id="steps" class="panel">
+        <div class="section-head"><div><p class="kicker">HOW TO USE</p><h2>第一次使用，按这 7 步走</h2></div></div>
+        <div class="steps">
+          <article class="step"><div class="step-no">01</div><div><h3>新建空白赛马画布 <span class="ui">画布列表 → 新建赛马计划</span></h3><p>一张画布建议只管理一个产品，可以在同一画布中逐步增加多条链接方向。先给画布命名为产品型号或项目名。</p><div class="step-meta"><div><b>你会看到</b>空白无限画布，不会自动出现整套节点。</div><div><b>为什么</b>流程由你的素材选择和连线决定。</div></div></div></article>
+          <article class="step"><div class="step-no">02</div><div><h3>把素材直接拖到画布 <span class="ui">拖入素材</span></h3><p>可一次选择多个文件，但每个文件仍独立成为素材节点。刚导入的素材默认“未分类”，不会被当成正式生图参考。</p><div class="step-meta"><div><b>建议先导入</b>我品原链接图片与基础说明资料。</div><div><b>再按需补充</b>证书、报告、竞品、市场与搜索结果截图。</div></div></div></article>
+          <article class="step"><div class="step-no">03</div><div><h3>框选素材并人工分组 <span class="ui">Ctrl + G</span></h3><p>选中相关素材后分组，在组卡片上选择用途：我品原链接、我品证据、竞品、市场、搜索结果或未分类。分类只定义来源边界，不会自行启动分析。</p><div class="step-meta"><div><b>可反复调整</b>拆组、重新组合、改分类都可以。</div><div><b>不要混组</b>我品证据与竞品素材应保持分开。</div></div></div></article>
+          <article class="step"><div class="step-no">04</div><div><h3>添加所需分析节点 <span class="ui">顶部工具栏 / 右键菜单</span></h3><p>按当前任务添加“产品解析、证据补充、竞品分析、视觉分析”中的一个或多个；需要汇总产品信息时添加“产品介绍文档”。</p><div class="step-meta"><div><b>输入节点</b>素材节点或素材分组。</div><div><b>输出节点</b>分析草稿或产品介绍文档候选。</div></div></div></article>
+          <article class="step"><div class="step-no">05</div><div><h3>从素材端手动拉线到分析端 <span class="ui">连接点 → 目标节点</span></h3><p>只连接本次确实要分析的素材。分组连线会展开组内素材；没有连线的文件不会偷偷进入模型上下文。</p><div class="step-meta"><div><b>连错了</b>删除连线后重新连接。</div><div><b>素材太多</b>拆成多个分析节点分批推进。</div></div></div></article>
+          <article class="step"><div class="step-no">06</div><div><h3>运行节点并检查完整结果 <span class="ui">运行分析 / 查看与调整</span></h3><p>卡片显示摘要；双击节点或点“查看与调整”，在右侧编辑器检查字段、证据引用、缺口、转换质量和警告。AI 输出默认是草稿。</p><div class="step-meta"><div><b>事实检查</b>每个我品事实都应能回到我品证据。</div><div><b>质量检查</b>PDF 回退解析或无法读取的旧格式会明确提示。</div></div></div></article>
+          <article class="step"><div class="step-no">07</div><div><h3>比较候选，人工决定是否接受 <span class="ui">查看差异 → 接受候选</span></h3><p>证据补充不会直接改写现有产品介绍文档。先看旧版与候选版的差异，确认无越界、无误读后再接受；不合格候选可保留、修改或重新分析。</p><div class="step-meta"><div><b>接受后</b>文档修订号提升，候选成为当前版本。</div><div><b>上游再变</b>相关下游会标记“已过期”，等待你重算。</div></div></div></article>
+        </div>
+      </section>
+
+      <section id="formats" class="panel">
+        <div class="section-head"><div><p class="kicker">FILE SUPPORT</p><h2>支持的素材格式</h2></div></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>类别</th><th>支持格式</th><th>处理方式与注意事项</th></tr></thead>
+          <tbody>
+            <tr><td>Word</td><td><code>.docx</code></td><td>提取段落和表格内容；旧版 <code>.doc</code> 暂不直接解析，请先另存为 <code>.docx</code> 或 PDF。</td></tr>
+            <tr><td>Excel / 表格</td><td><code>.xlsx</code> <code>.xlsm</code> <code>.csv</code></td><td>按完整行读取，不依赖聊天附件的截断摘要；旧版 <code>.xls</code> 请先另存为 <code>.xlsx</code> 或 CSV。</td></tr>
+            <tr><td>PDF</td><td><code>.pdf</code></td><td>优先使用已配置的 MinerU；不可用时回退到本地文本/页面解析，并在节点中标记转换质量。</td></tr>
+            <tr><td>文本数据</td><td><code>.txt</code> <code>.md</code> <code>.json</code></td><td>按 UTF-8 文本或结构化数据读取；仍需检查内容来源与字段含义。</td></tr>
+            <tr><td>图片</td><td><code>.jpg</code> <code>.jpeg</code> <code>.png</code> <code>.webp</code> <code>.gif</code> <code>.bmp</code> <code>.tif</code> <code>.tiff</code> <code>.avif</code> <code>.heic</code> <code>.heif</code></td><td>适合原链接图、证件扫描件、竞品图和搜索结果截图。HEIC/AVIF 是否能被当前模型识别还取决于供应商能力。</td></tr>
+          </tbody>
+        </table></div>
+        <div class="callout" style="margin-top:16px"><div class="callout-icon">!</div><div><strong>导入不等于已读懂</strong><p>浏览器拖入会保留原文件名、大小、修改时间、指纹、分类、转换记录与工作副本路径；出于浏览器安全限制，原文件的完整绝对路径通常不可见。发现“解析质量低”或“格式不支持”时，请先转换文件或拆分素材，再重新运行。</p></div></div>
+      </section>
+
+      <section id="boundaries" class="panel">
+        <div class="section-head"><div><p class="kicker">EVIDENCE BOUNDARY</p><h2>来源决定它能证明什么</h2></div></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>素材来源</th><th>允许用途</th><th>禁止越界</th></tr></thead>
+          <tbody>
+            <tr><td><span class="tag self">我品原链接</span></td><td>识别已展示的产品身份、外观、规格表达、既有卖点和页面结构线索。</td><td>页面自述不自动等于已核验事实；功效、参数、资质仍要找正式证据。</td></tr>
+            <tr><td><span class="tag self">我品证据</span></td><td>检测报告、专利证明、注册证、说明书等可补充或核验对应字段。</td><td>只能写入材料明确支持的范围；缺页、过期、主体不一致或型号不匹配必须标记待复核。</td></tr>
+            <tr><td><span class="tag ref">竞品素材</span></td><td>研究竞品卖点表达、构图、信息层级、价格/定位线索和差异机会。</td><td><strong>永远不能成为我品事实，也不能成为正式生图参考图。</strong></td></tr>
+            <tr><td><span class="tag ref">市场信息</span></td><td>观察类目语言、用户需求线索、趋势与风险；形成待验证判断。</td><td>市场报告或搜索信号不能直接证明我品参数、资质或疗效。</td></tr>
+            <tr><td><span class="tag ref">搜索结果截图</span></td><td>分析主流视觉风格、构图密度、色彩、光感、信息组件和同质化。</td><td>只作为风格讨论依据，不作为产品身份图或事实证据。</td></tr>
+          </tbody>
+        </table></div>
+        <div class="callout danger" style="margin-top:18px"><div class="callout-icon">停</div><div><strong>未分类素材默认禁止上传和正式使用</strong><p>先明确归属，再连接分析。正式生图的第一参考图必须是形态匹配的我品身份图；竞品、市场和搜索结果路径会被过滤，不能偷偷混入生成请求。</p></div></div>
+      </section>
+
+      <section id="versions" class="panel">
+        <div class="section-head"><div><p class="kicker">VERSION CONTROL</p><h2>候选、差异与人工修改</h2></div></div>
+        <div class="candidate">
+          <div class="version"><span class="tag self">当前文档 · r3</span><h3>已人工确认的内容保持不动</h3><div class="diff"><div class="minus">旧值：规格字段仍待补证</div></div></div>
+          <div class="arrow">→</div>
+          <div class="version new"><span class="tag pending">候选版本 · r4</span><h3>先看来源与差异，再接受</h3><div class="diff"><div class="plus">新增：说明书第 4 页支持规格字段</div><div class="plus">保留：人工修改字段不被静默覆盖</div></div></div>
+        </div>
+        <div class="three-col" style="margin-top:18px">
+          <article class="card"><h3>AI 结果先做候选</h3><p class="muted">运行产品解析或证据补充后，状态默认为草稿/待复核。候选必须经过人工检查。</p></article>
+          <article class="card"><h3>人工编辑受保护</h3><p class="muted">在右侧编辑器保存人工修改后，节点修订号提升，并记录人工覆盖字段和历史版本。</p></article>
+          <article class="card"><h3>下游只标记过期</h3><p class="muted">上游素材、分析或文档发生变化时，下游显示过期原因和影响范围，不自动替换现有结果。</p></article>
+        </div>
+        <p class="muted" style="margin-top:15px">推荐顺序：打开候选 → 核对证据引用 → 查看新旧 Diff → 必要时手动修改 → 点击“接受候选” → 再重算需要更新的下游节点。</p>
+      </section>
+
+      <section id="compat" class="panel">
+        <div class="section-head"><div><p class="kicker">COMPATIBILITY & AI</p><h2>与原赛马包、生图流程的关系</h2></div></div>
+        <div class="two-col">
+          <article class="card"><span class="tag self">兼容包</span><h3>仍可导入、导出原有交接物</h3><ul class="check"><li>可继续导入旧 <code>phase1_handoff.json</code> 与 <code>phase2_output.json</code></li><li>可导出策略 Markdown、阶段 JSON、编译结果、展示版/脚本版工作簿与 <code>final_delivery</code></li><li>旧包缺失的新字段标为待复核，不覆盖原文件</li></ul></article>
+          <article class="card"><span class="tag ref">下游生图</span><h3>手动上游完成后再编译</h3><ul class="check"><li>产品事实、链接假设、卖点、视觉方向和页面任务确认后，可继续物化现有 Reference、Prompt、Generator、Output 节点</li><li>正式生图前仍校验身份图、尺寸、确认状态、提示词版本与参考图顺序</li><li>参考图失败不会静默退化为无参考图生成</li></ul></article>
+        </div>
+        <div class="callout info" style="margin-top:18px"><div class="callout-icon">AI</div><div><strong>分析模型沿用本机现有供应商配置</strong><p>请在系统设置中配置分析模型/供应商和必要的后端密钥。密钥不写入画布与前端。未经你的明确授权，程序说明、测试与验收都不会调用真实付费供应商；可先用本地假模型验证流程。</p></div></div>
+      </section>
+
+      <section id="troubleshooting" class="panel">
+        <div class="section-head"><div><p class="kicker">TROUBLESHOOTING</p><h2>常见问题</h2></div></div>
+        <details open><summary>文件拖进画布没有反应</summary><p>确认当前打开的是“赛马计划画布”，并把文件拖到画布空白区域；不要拖到浏览器地址栏。检查格式是否在支持清单内，旧 <code>.doc</code>/<code>.xls</code> 需先转换。</p></details>
+        <details><summary>分析节点提示“没有可用输入”</summary><p>检查是否真的从素材节点或分组拉线到该分析节点；分组是否为空；素材是否仍为未分类或被来源边界过滤。删除错误连线后重新连接即可。</p></details>
+        <details><summary>PDF 能导入，但提取内容不完整</summary><p>打开节点查看转换质量和警告。扫描型 PDF 建议配置 MinerU；也可以先拆分页面、提高扫描清晰度，或将关键页作为图片素材单独连入分析。</p></details>
+        <details><summary>竞品内容为什么不能补入产品介绍文档</summary><p>这是证据边界的硬限制。竞品可以支持“竞品怎么表达”和“我们如何差异化”的判断，但不能证明我品具备同样参数、资质或功效。</p></details>
+        <details><summary>接受候选后，为什么有些节点变成“已过期”</summary><p>产品文档修订号已变化，依赖旧版本的卖点、视觉或任务节点需要重新计算。旧结果仍保留，系统不会自动覆盖人工版本。</p></details>
+        <details><summary>刷新页面或重启服务后如何继续</summary><p>画布、节点修订和已持久化任务会保存。重新启动本机版，访问 <code>http://127.0.0.1:3000/</code> 并从画布列表打开原项目。若打不开，先确认本机服务仅在 <code>127.0.0.1:3000</code> 监听。</p></details>
+        <details><summary>什么时候应该拆分分析节点</summary><p>素材很多、图片超过模型单次处理能力、不同证据主体/型号混在一起，或你希望分别审查来源时，都应拆分成多次分析，再由产品介绍文档汇总候选。</p></details>
+      </section>
+
+      <section class="cta">
+        <div><h2>从一个产品的原链接图片开始</h2><p>先走通“导入 → 分组 → 产品解析 → 产品介绍文档”，再逐步补证据、竞品和视觉分析。</p></div>
+        <a href="/static/canvas-list.html?v=2026.07.17.1784888234">打开画布列表</a>
+      </section>
+      <footer>Infinite Canvas · 赛马计划画布 v1 手动连线使用指南 · 2026-07-22</footer>
+    </main>
+  </div>
+
+  <script>
+    (function(){
+      var links=Array.prototype.slice.call(document.querySelectorAll('.side a'));
+      var sections=links.map(function(link){return document.querySelector(link.getAttribute('href'));}).filter(Boolean);
+      function setCurrent(){var y=window.scrollY+120,current=sections[0];sections.forEach(function(section){if(section.offsetTop<=y)current=section;});links.forEach(function(link){link.setAttribute('aria-current',current&&link.getAttribute('href')==='#'+current.id?'true':'false');});}
+      window.addEventListener('scroll',setCurrent,{passive:true});setCurrent();
+      document.getElementById('printGuide').addEventListener('click',function(){window.print();});
+    })();
+  </script>
+</body>
+</html>

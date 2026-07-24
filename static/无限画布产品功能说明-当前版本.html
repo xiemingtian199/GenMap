@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Infinite Canvas 当前版本功能说明</title>
+  <style>
+    :root{--ink:#172033;--muted:#63708a;--line:#dce3ee;--panel:#fff;--bg:#f5f7fb;--brand:#2563eb;--green:#047857;--amber:#b45309;--violet:#6d28d9}
+    *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.72 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+    header{padding:56px max(24px,calc((100vw - 1120px)/2));color:#fff;background:radial-gradient(circle at 80% -20%,#5e8eff 0,transparent 38%),linear-gradient(130deg,#0e1a34,#162c5e)}
+    header h1{margin:0 0 12px;font-size:34px;line-height:1.2} header p{max-width:760px;margin:0;color:#dce8ff} .wrap{display:grid;grid-template-columns:250px minmax(0,850px);gap:24px;max-width:1120px;margin:28px auto;padding:0 20px 60px}
+    nav{position:sticky;top:18px;align-self:start;padding:14px;border:1px solid var(--line);border-radius:16px;background:#fff;box-shadow:0 8px 28px rgba(15,23,42,.05)} nav b{display:block;padding:4px 9px 8px;font-size:13px} nav a{display:block;padding:6px 9px;border-radius:8px;color:#516079;text-decoration:none;font-size:13px} nav a:hover{background:#eff6ff;color:var(--brand)}
+    main{min-width:0} section{margin-bottom:22px;padding:28px;border:1px solid var(--line);border-radius:18px;background:var(--panel);box-shadow:0 8px 28px rgba(15,23,42,.04)} h2{margin:0 0 10px;font-size:22px;line-height:1.3} h3{margin:22px 0 8px;font-size:16px} p{margin:8px 0}.lead{font-size:16px;color:#44506a}.tag{display:inline-block;margin:0 5px 5px 0;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:700}.local{background:#dcfce7;color:var(--green)}.config{background:#dbeafe;color:#1d4ed8}.external{background:#fff7ed;color:var(--amber)}.limit{background:#f3e8ff;color:var(--violet)}
+    table{width:100%;margin:12px 0;border-collapse:collapse;font-size:14px} th,td{padding:10px;vertical-align:top;border:1px solid var(--line);text-align:left} th{background:#f8fafc} ul{margin:8px 0;padding-left:21px} li{margin:4px 0}.callout{margin:14px 0;padding:13px 15px;border-left:4px solid var(--brand);border-radius:8px;background:#eff6ff;color:#29456f}.warn{border-color:#d97706;background:#fff7ed;color:#7c4508}.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}.flow span{padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:#fff;font-size:13px;font-weight:700}.flow i{color:#8a97ac;font-style:normal}@media(max-width:800px){header{padding:38px 22px}.wrap{display:block;padding:0 14px 40px}nav{position:static;margin:18px 0}section{padding:21px}header h1{font-size:28px}}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Infinite Canvas（无限画布）当前版本功能说明</h1>
+    <p>面向图片、视频、提示词和 AI 工作流的本地化创作工作台。本文按当前本机代码与已接入页面盘点功能；第三方模型实际可用性仍取决于你配置的平台、账号权限、余额、网络与模型本身能力。</p>
+  </header>
+  <div class="wrap">
+    <nav>
+      <b>目录</b>
+      <a href="#overview">1. 产品定位与状态标记</a><a href="#workspace">2. 项目与画布管理</a><a href="#normal">3. 普通无限画布</a><a href="#smart">4. 智能画布</a><a href="#media">5. 图片、视频与局部编辑</a><a href="#prompt">6. 提示词、LLM 与视频拆解</a><a href="#generation">7. 图片与视频生成</a><a href="#workflow">8. ComfyUI、RunningHub 与工作流</a><a href="#assets">9. 素材库与工作流库</a><a href="#providers">10. API、CLI 与模型接入</a><a href="#ops">11. 结果、记录、同步与维护</a><a href="#tools">12. 专用工作台与扩展</a><a href="#boundary">13. 使用边界与推荐流程</a>
+    </nav>
+    <main>
+      <section id="overview">
+        <h2>1. 产品定位与状态标记</h2>
+        <p class="lead">Infinite Canvas 将“素材 → 指令 → 模型调用 → 结果 → 再编辑/再生成”放在同一工作区。它同时提供面向复杂自动化的普通节点画布，以及面向快速创作的智能卡片画布。</p>
+        <p><span class="tag local">本地功能</span>不依赖外部模型即可使用；<span class="tag config">需配置</span>需填写本地服务或账号凭据；<span class="tag external">外部结果</span>由模型/平台实际响应决定；<span class="tag limit">能力边界</span>不同供应商协议不一致，不能保证统一效果。</p>
+        <div class="flow"><span>输入素材</span><i>→</i><span>画布组织</span><i>→</i><span>提示词/工作流</span><i>→</i><span>AI 任务</span><i>→</i><span>输出、编辑、复用</span></div>
+      </section>
+
+      <section id="workspace">
+        <h2>2. 项目与画布管理</h2>
+        <table><tr><th>模块</th><th>当前功能</th></tr>
+          <tr><td>项目工作台</td><td>创建、打开、重命名和删除项目；项目下管理普通画布与智能画布。</td></tr>
+          <tr><td>画布生命周期</td><td>新建、编辑、保存、访问元信息、最近使用记录、回收站、恢复与彻底删除。</td></tr>
+          <tr><td>工作区状态</td><td>画布节点、连线、视口、节点参数、输出和运行信息随画布保存；支持同一画布多窗口的定时同步机制。</td></tr>
+          <tr><td>通用界面</td><td>中英文切换、深浅色主题、缩放适配、更新检查、更新备份与回滚接口。</td></tr>
+        </table>
+      </section>
+
+      <section id="normal">
+        <h2>3. 普通无限画布：节点式工作流</h2>
+        <p>适合需要明确控制输入顺序、模型节点、批量循环和结果分支的流程。右键空白处添加节点，从节点圆点拖线定义数据流；支持平移、缩放、框选、多选、分组、右键快捷操作、小地图和选中节点整理。</p>
+        <table><tr><th>节点/能力</th><th>作用</th></tr>
+          <tr><td>图片/媒体节点</td><td>上传、拖放、粘贴图片、视频、音频；作为参考素材、工作流输入或下一步的原始素材。</td></tr>
+          <tr><td>提示词节点</td><td>写入文本指令，支持提示词模板库；通过连线将文本送入 API、视频、LLM、ComfyUI、RunningHub 等节点。</td></tr>
+          <tr><td>分组/提示词组</td><td>把多个图片与提示词收纳为可复用输入；可将多条提示词或多个素材统一送入下游节点。</td></tr>
+          <tr><td>循环节点</td><td>设置次数、批次、变量提示词、图片输入与串/并行逻辑，适合多卖点图、分镜、批量扩图、参数变体。</td></tr>
+          <tr><td>LLM 节点</td><td>文本对话、图像理解、视频关键帧理解、提示词反推和下游文本输出；可选服务商、模型、系统提示词和上下文。</td></tr>
+          <tr><td>API/ModelScope/ComfyUI/RunningHub/视频/LTX Director 节点</td><td>分别承载不同生成引擎；可接收上游图、视频、音频、提示词或工作流字段。</td></tr>
+          <tr><td>输出节点</td><td>汇总图片、视频等结果；预览、下载，并可“转换/复制为输入组”继续编辑或接入新流程。</td></tr>
+        </table>
+        <div class="callout">普通画布的 API 生成节点采用“输入源连线”设计：图片从图片节点接入，文字从提示词或 LLM 节点接入。没有连入提示词时，卡片会只显示参考图与模型参数。</div>
+      </section>
+
+      <section id="smart">
+        <h2>4. 智能画布：卡片式快速创作</h2>
+        <p>智能画布面向更少连线、更快试验的创作方式。右键菜单可创建上传、分组、提示词、循环和视频拆解卡片；素材、提示词、模型参数及运行状态集中在卡片和底部创作面板中。</p>
+        <ul>
+          <li><b>素材输入：</b>拖入图片、视频、音频或从素材库选取；支持在提示词内使用 <code>@</code> 引用素材。</li>
+          <li><b>提示词卡片：</b>普通文本、分隔符拆段、提示词模板、上游文本汇总、LLM 改写、系统提示词、模型和服务商选择。</li>
+          <li><b>智能分组：</b>作为画布中的内容容器，吸收并整理素材、提示词和循环成员；拖入成员后可自动排列。</li>
+          <li><b>循环与级联：</b>批量运行多条变化指令或多批素材，并保留当前轮次上下文。</li>
+          <li><b>快捷操作：</b>全局预览、运行日志、快捷键面板、工作流导入/导出、素材侧栏；教程中支持 <code>A</code> 打开素材库、<code>Z</code> 查看全局节点预览。</li>
+          <li><b>视频拆解卡片：</b>新建后可直接上传视频并自动连接素材节点，随后运行视频分析；也可连接已有视频素材。</li>
+        </ul>
+      </section>
+
+      <section id="media">
+        <h2>5. 图片、视频与局部编辑</h2>
+        <table><tr><th>能力</th><th>说明</th></tr>
+          <tr><td>预览与媒体处理 <span class="tag local">本地功能</span></td><td>图片/视频预览、视频封面与关键帧预览、全景图预览截图、文件下载、输出转输入、拖放重排。</td></tr>
+          <tr><td>裁剪与扩图</td><td>图片编辑器内提供自由裁剪、固定比例、画面向外扩展（outpaint）和缩放。</td></tr>
+          <tr><td>局部标注</td><td>画笔、矩形、椭圆、数字标签、文字标签、颜色和笔刷大小；适合将修改区域明确展示给图像模型。</td></tr>
+          <tr><td>遮罩</td><td>在编辑器中涂白目标区域并生成黑白 mask 图片节点；可与原图、提示词一起送入支持局部编辑的下游工作流。</td></tr>
+          <tr><td>宫格切分</td><td>预设或自定义水平/垂直切线、间隔，拆分多宫格、分镜图或卖点图。</td></tr>
+          <tr><td>视频帧</td><td>针对视频素材进行帧/关键画面提取，便于作为后续图像、提示词或分析输入。</td></tr>
+        </table>
+        <div class="callout warn">“遮罩”先在画布内生成一张 mask 参考图；普通 API 生成节点并不会为所有供应商统一传递专用 <code>mask</code> 字段。若需要严格只改遮罩区，应使用支持 inpaint/mask 的已配置工作流或供应商，并在提示词中明确“仅修改标注/白色区域，其余保持不变”。</div>
+      </section>
+
+      <section id="prompt">
+        <h2>6. 提示词、LLM 与视频拆解</h2>
+        <h3>提示词资产</h3><ul><li>提示词节点可存放正向指令，支持模板库、分类、增删改和跨画布复用。</li><li>可由上游提示词组、循环变量和 LLM 输出组合成最终任务文本。</li><li>在智能画布中可用 <code>@素材名</code> 把图片/视频素材加入上下文。</li></ul>
+        <h3>LLM 与视觉理解 <span class="tag external">外部模型结果</span></h3><ul><li>支持多服务商、多模型、系统提示词、历史消息和文本输出。</li><li>可将图片参考、视频参考与文本一起发送；视频在可用 ffmpeg/ffprobe 时抽帧后按时间顺序供模型理解。</li><li>独立 GPT 对话页支持会话列表、保存、打开和删除；画布中的 LLM 输出可继续接入生成节点。</li></ul>
+        <h3>视频拆解（本次接入）</h3><ul><li>普通画布与智能画布均有“视频拆解”入口，可上传或连接视频。</li><li>后端按完整时长均匀抽取最多 12 张关键帧，而不是仅取开头几秒。</li><li>输出结构包括：证据边界、故事/脚本骨架、场景与节拍、镜头语言、连续性账本、逐段 Seedance 重建提示词和待人工确认项。</li><li>分析文本明确区分观察结果与推断；没有从关键帧确认的信息会标记为待确认。</li></ul>
+      </section>
+
+      <section id="generation">
+        <h2>7. 图片与视频生成</h2>
+        <table><tr><th>生成类别</th><th>可配置内容与用途</th></tr>
+          <tr><td>API 图片生成</td><td>选择服务商、图片模型、分辨率、画幅、质量、数量和多张参考图；支持文生图、参考图驱动的图生图/编辑，任务可进入队列并将结果回传输出节点。</td></tr>
+          <tr><td>ModelScope 生成</td><td>图片模型、视觉/语言模型与 LoRA；可由画布节点调用，适合低门槛试验，速度/额度由平台决定。</td></tr>
+          <tr><td>视频生成</td><td>文本或参考图驱动的视频生成、图生视频、视频转视频等能力；模型、时长、比例、参考素材规则随供应商变化。</td></tr>
+          <tr><td>LTX Director</td><td>视频导演时间线节点：设置全局提示词、分段镜头和图像段素材后，按时间线组织视频任务。</td></tr>
+          <tr><td>图像增强/专用模型</td><td>内置 Z-Image、Flux Klein、在线生图、视角重塑等专用页面或工作流入口，具体模型由配置和工作流决定。</td></tr>
+        </table>
+        <div class="callout warn">本地视频经常不能直接被第三方视频 API 读取；部分平台要求公网可访问的 URL。系统提供云端上传入口，但成功与否仍取决于当前平台/对象存储配置。</div>
+      </section>
+
+      <section id="workflow">
+        <h2>8. ComfyUI、RunningHub 与工作流</h2>
+        <table><tr><th>模块</th><th>功能</th></tr>
+          <tr><td>本地/局域网 ComfyUI <span class="tag config">需配置</span></td><td>配置一个或多个 ComfyUI 实例；调用内置文生图、图生图、增强、放大及自定义工作流。</td></tr>
+          <tr><td>ComfyUI 工作流设置</td><td>导入 API JSON，识别图片、视频、音频、提示词、LoRA、seed、分辨率等字段；选择暴露字段、排序、保存并在测试画布运行验证。</td></tr>
+          <tr><td>自定义工作流节点</td><td>画布侧动态展示已暴露的输入；支持多图、多视频、多音频、文本和参数映射。</td></tr>
+          <tr><td>RunningHub</td><td>配置 Key，接入云端 AI 应用、工作流和收费模型；可读取字段、提交异步任务、查询状态、上传素材和使用模型模式。</td></tr>
+          <tr><td>工作流资产化</td><td>画布工作流可导入、导出、保存到工作流库、分类、搜索、批量导出、下载、重命名和删除。</td></tr>
+        </table>
+      </section>
+
+      <section id="assets">
+        <h2>9. 素材库、共享文件夹与工作流库</h2>
+        <ul>
+          <li><b>跨画布素材库：</b>图片、视频、音频和文本素材可上传、搜索、预览、重命名、分类、移动、下载、批量选择和删除。</li>
+          <li><b>画布资产：</b>将生成结果保存进资产库，在任意画布复用；输出可直接转换成输入组继续编辑。</li>
+          <li><b>AI 资产处理：</b>图片智能分类、素材描述/字幕、角色/场景/参考图等组织方式。</li>
+          <li><b>角色认证：</b>针对支持的平台，可把素材注册为角色资产，查询审核状态并获取 <code>asset://</code> 引用。</li>
+          <li><b>共享文件夹：</b>挂接、浏览、导入本地/共享目录树，作为素材来源。</li>
+          <li><b>浏览器与 Photoshop 扩展：</b>项目附带 Chrome 本地素材采集扩展和 Photoshop 直连画布插件，用于把外部素材导入工作流。</li>
+        </ul>
+      </section>
+
+      <section id="providers">
+        <h2>10. API、CLI 与模型接入</h2>
+        <table><tr><th>接入方式</th><th>当前支持范围</th></tr>
+          <tr><td>通用 API 平台</td><td>新增/删除平台、保存请求地址和 Key、验证连接/协议、拉取模型并分别选择图片、视频、聊天模型；兼容 OpenAI 风格、异步 APIMart、Gemini、方舟/火山等协议分支。</td></tr>
+          <tr><td>ModelScope</td><td>Token 验证、模型拉取、图片/聊天/VL 模型和 LoRA 管理。</td></tr>
+          <tr><td>火山引擎</td><td>API Key、Access Key、Secret Key、项目与区域配置，供其图像/视频模型调用。</td></tr>
+          <tr><td>RunningHub</td><td>RH 币/账户余额 Key、AI 应用与工作流接入、模型调用。</td></tr>
+          <tr><td>CLI 提供商</td><td>Codex/GPT Image 2、Gemini CLI、即梦 CLI 的状态检查、登录/帮助入口；即梦可使用账号权益生成图像和视频。</td></tr>
+          <tr><td>密钥安全</td><td>设置页只管理本地后端配置，页面不应回显完整 Key；密钥、模型权限和付费额度由使用者负责。</td></tr>
+        </table>
+      </section>
+
+      <section id="ops">
+        <h2>11. 结果、记录、同步与维护</h2>
+        <ul><li><b>任务与队列：</b>图片/Comfy/视频任务支持提交、轮询、运行状态、失败提示和重试信息。</li><li><b>输出处理：</b>预览、下载、保存到素材库、回接为输入、继续级联运行。</li><li><b>日志与历史：</b>运行日志、生成历史、错误消息、批量历史管理和队列状态，用于排错与复盘。</li><li><b>同步：</b>同一画布多窗口的定时刷新/同步设计；建议避免多人同时编辑同一节点的同一字段。</li><li><b>更新维护：</b>版本检查、GitHub 更新、备份、回滚和本地启动脚本；更新前应备份 <code>data</code> 与个人配置。</li></ul>
+      </section>
+
+      <section id="tools">
+        <h2>12. 专用工作台与扩展入口</h2>
+        <table><tr><th>入口</th><th>用途</th></tr>
+          <tr><td>在线生图</td><td>面向单次快速图片生成的独立界面，聚合 GPT / Nano 等配置可用模型。</td></tr>
+          <tr><td>GPT 对话</td><td>独立会话式聊天、历史会话管理及模型调用。</td></tr>
+          <tr><td>Angle Control</td><td>视角重塑专用界面，适合基于图片进行角度/构图方向的再生成。</td></tr>
+          <tr><td>Z-Image / Enhance / Flux Klein</td><td>针对图像生成、增强和编辑的独立控制台，底层能力依赖当前接入的模型或 Comfy 工作流。</td></tr>
+          <tr><td>Chrome 采集插件</td><td>将网页中的图片、视频、文本批量采集到本地素材库。</td></tr>
+          <tr><td>Photoshop Connector</td><td>在 Photoshop 与画布间传递素材并调用画布生成能力。</td></tr>
+        </table>
+      </section>
+
+      <section id="boundary">
+        <h2>13. 使用边界与推荐流程</h2>
+        <h3>两种画布怎么选</h3>
+        <table><tr><th>场景</th><th>推荐</th><th>原因</th></tr><tr><td>多图、多提示词、多模型、分支/批量流程</td><td>普通无限画布</td><td>连线、输入顺序、循环和输出分支可见且可控。</td></tr><tr><td>快速灵感、素材整理、少量修改、团队轻操作</td><td>智能画布</td><td>卡片化输入、自动连接、素材 <code>@</code> 引用和集中创作面板更轻量。</td></tr><tr><td>参考视频转脚本/镜头/Seedance 重建</td><td>任一画布的视频拆解节点</td><td>普通画布适合接后续复杂生成；智能画布适合直接上传后快速分析。</td></tr></table>
+        <h3>推荐的图像局部修改流程</h3>
+        <div class="flow"><span>Output 复制为输入组</span><i>→</i><span>右键图片：编辑</span><i>→</i><span>画笔标注或遮罩</span><i>→</i><span>提示词明确“仅改此处”</span><i>→</i><span>新 API/Comfy 编辑节点生成</span></div>
+        <div class="callout warn">模型能力不是产品本地能力的保证：图片编辑、人物一致性、视频时长、参考图数量、局部重绘精度、审核和费用均由所选外部模型决定。运行前应确认模型文档、账号配额和输入限制；不要把 API Key 或含敏感素材的配置公开分享。</div>
+        <p><b>文档范围：</b>基于当前本机 Infinite Canvas 代码、内置教程和已接入的视频拆解功能整理；未对外部付费模型逐一做真实生成验收。</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

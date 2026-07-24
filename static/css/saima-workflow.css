@@ -1,0 +1,732 @@
+﻿/* Infinite Canvas - Saima workflow nodes and inspector */
+
+.saima-form-node,
+.saima-transform-node {
+    --saima-accent: #2563eb;
+    --saima-accent-soft: rgba(37, 99, 235, .09);
+    border-color: color-mix(in srgb, var(--saima-accent) 25%, var(--line));
+}
+
+.saima-transform-node {
+    --saima-accent: #7c3aed;
+    --saima-accent-soft: rgba(124, 58, 237, .09);
+}
+
+.saima-form-node::after,
+.saima-transform-node::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 4px;
+    border-radius: 22px 0 0 22px;
+    background: var(--saima-accent);
+    pointer-events: none;
+}
+
+.saima-form-node .node-head,
+.saima-transform-node .node-head {
+    background: linear-gradient(90deg, var(--saima-accent-soft), transparent 75%);
+}
+
+.saima-form-node .node-title,
+.saima-transform-node .node-title {
+    color: var(--saima-accent);
+    letter-spacing: .08em;
+}
+
+.saima-form-node > .port::after,
+.saima-transform-node > .port::after {
+    background: var(--saima-accent);
+}
+
+.saima-node-body {
+    display: flex;
+    min-height: 100%;
+    flex-direction: column;
+    gap: 10px;
+    color: var(--text);
+}
+
+.saima-node-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.saima-stage-chip,
+.saima-revision-chip,
+.saima-status-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 22px;
+    padding: 3px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-size: 9.5px;
+    font-weight: 800;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
+.saima-stage-chip {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    background: var(--soft);
+    text-overflow: ellipsis;
+}
+
+.saima-revision-chip {
+    margin-left: auto;
+    color: var(--faint);
+    background: transparent;
+}
+
+.saima-status-chip {
+    border-color: transparent;
+}
+
+.saima-status--empty {
+    color: #64748b;
+    background: #f1f5f9;
+}
+
+.saima-status--draft {
+    color: #1d4ed8;
+    background: #dbeafe;
+}
+
+.saima-status--review {
+    color: #a16207;
+    background: #fef3c7;
+}
+
+.saima-status--confirmed,
+.saima-status--completed {
+    color: #047857;
+    background: #d1fae5;
+}
+
+.saima-status--stale,
+.saima-status--failed {
+    color: #b91c1c;
+    background: #fee2e2;
+}
+
+.saima-status--running {
+    color: #6d28d9;
+    background: #ede9fe;
+}
+
+.saima-status--running::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    margin-right: 4px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: saima-status-pulse 1s ease-in-out infinite;
+}
+
+@keyframes saima-status-pulse {
+    50% { opacity: .25; }
+}
+
+.saima-node-summary {
+    display: -webkit-box;
+    margin: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.55;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+
+.saima-node-metrics {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+}
+
+.saima-node-metric {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    padding: 8px 9px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--soft);
+}
+
+.saima-node-metric strong {
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 850;
+}
+
+.saima-node-metric span {
+    overflow: hidden;
+    color: var(--faint);
+    font-size: 9px;
+    font-weight: 700;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.saima-gate-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--line);
+}
+
+.saima-gate-label {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 750;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.saima-stale-note,
+.saima-inline-error {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 8px 9px;
+    border: 1px solid #fecaca;
+    border-radius: 11px;
+    color: #991b1b;
+    background: #fff1f2;
+    font-size: 9.5px;
+    line-height: 1.45;
+}
+
+.saima-stale-note strong {
+    font-size: 10px;
+}
+
+.saima-inline-error {
+    display: block;
+    word-break: break-word;
+}
+
+.saima-node-actions {
+    display: flex;
+    gap: 6px;
+    margin-top: auto;
+}
+
+.saima-button {
+    display: inline-flex;
+    min-width: 0;
+    height: 34px;
+    flex: 1 1 auto;
+    align-items: center;
+    justify-content: center;
+    padding: 0 12px;
+    border: 1px solid transparent;
+    border-radius: 11px;
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 800;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: transform .14s var(--ease), background .14s var(--ease), border-color .14s var(--ease), color .14s var(--ease), opacity .14s var(--ease);
+}
+
+.saima-button:hover:not(:disabled) {
+    transform: translateY(-1px);
+}
+
+.saima-button:disabled {
+    opacity: .5;
+    cursor: default;
+}
+
+.saima-button--secondary {
+    color: var(--text);
+    border-color: var(--line-2);
+    background: var(--card-solid);
+}
+
+.saima-button--secondary:hover:not(:disabled) {
+    background: var(--soft-2);
+}
+
+.saima-button--primary {
+    color: #fff;
+    background: #2563eb;
+}
+
+.saima-button--primary:hover:not(:disabled) {
+    background: #1d4ed8;
+}
+
+.saima-button--confirm {
+    color: #fff;
+    background: #059669;
+}
+
+.saima-button--confirm:hover:not(:disabled) {
+    background: #047857;
+}
+
+/* Semantic connections. canvas.js can apply these classes to SVG paths. */
+.link.saima-semantic {
+    stroke-width: 2;
+    stroke-dasharray: 7 6;
+    opacity: .82;
+}
+
+.link.saima-semantic.saima-relation--supports { stroke: #0f766e; }
+.link.saima-semantic.saima-relation--contradicts { stroke: #dc2626; }
+.link.saima-semantic.saima-relation--derives { stroke: #2563eb; }
+.link.saima-semantic.saima-relation--requires { stroke: #7c3aed; }
+.link.saima-semantic.saima-relation--leads_to { stroke: #64748b; }
+.link.saima-semantic.saima-relation--analysis_input { stroke: #0f766e; }
+.link.saima-semantic.saima-relation--evidence { stroke: #b45309; }
+.link.saima-semantic.saima-relation--visual_reference { stroke: #9333ea; }
+.link.saima-semantic.saima-relation--image_reference { stroke: #db2777; }
+.link.saima-semantic.saima-relation--creates { stroke: #1d4ed8; }
+.link.saima-semantic.saima-relation--materializes { stroke: #155eef; }
+.link.saima-semantic.saima-relation--iteration { stroke: #ea580c; }
+
+.saima-semantic-label {
+    position: absolute;
+    z-index: 4;
+    display: inline-flex;
+    height: 20px;
+    align-items: center;
+    justify-content: center;
+    padding: 0 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--muted);
+    background: var(--card-solid);
+    box-shadow: 0 5px 14px var(--shadow);
+    font-size: 9px;
+    font-weight: 800;
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+}
+
+/* Inspector */
+.saima-inspector-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 520;
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity .18s var(--ease), visibility .18s var(--ease);
+}
+
+.saima-inspector-layer.open {
+    visibility: visible;
+    opacity: 1;
+}
+
+.saima-inspector-scrim {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: rgba(15, 23, 42, .28);
+    backdrop-filter: blur(2px);
+    cursor: default;
+}
+
+.saima-inspector {
+    position: absolute;
+    inset: 0 0 0 auto;
+    display: flex;
+    width: min(560px, calc(100vw - 24px));
+    flex-direction: column;
+    border-left: 1px solid var(--line);
+    color: var(--text);
+    background: var(--card-solid);
+    box-shadow: -24px 0 70px rgba(15, 23, 42, .16);
+    transform: translateX(24px);
+    transition: transform .22s var(--ease);
+}
+
+.saima-inspector-layer.open .saima-inspector {
+    transform: translateX(0);
+}
+
+.saima-inspector-header {
+    display: flex;
+    min-height: 82px;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 18px 20px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(135deg, rgba(37, 99, 235, .08), transparent 60%);
+}
+
+.saima-inspector-heading {
+    min-width: 0;
+}
+
+.saima-inspector-heading h2 {
+    margin: 3px 0 0;
+    overflow: hidden;
+    color: var(--text);
+    font-size: 18px;
+    font-weight: 850;
+    letter-spacing: -.02em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.saima-inspector-kicker {
+    color: #2563eb;
+    font-size: 9.5px;
+    font-weight: 850;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+}
+
+.saima-inspector-close {
+    display: inline-flex;
+    width: 36px;
+    height: 36px;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    padding: 0 0 2px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    color: var(--muted);
+    background: var(--card-solid);
+    font-size: 24px;
+    font-weight: 300;
+    cursor: pointer;
+}
+
+.saima-inspector-close:hover {
+    color: var(--text);
+    border-color: var(--line-2);
+    background: var(--soft);
+}
+
+.saima-inspector-body {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 20px;
+}
+
+.saima-inspector-form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.saima-inspector-error {
+    padding: 11px 12px;
+    border: 1px solid #fecaca;
+    border-radius: 12px;
+    color: #991b1b;
+    background: #fff1f2;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.5;
+}
+
+.saima-field {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+}
+
+.saima-field-label {
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 800;
+}
+
+.saima-field-hint {
+    color: var(--faint);
+    font-size: 9.5px;
+    font-weight: 600;
+    line-height: 1.45;
+}
+
+.saima-input,
+.saima-select,
+.saima-textarea {
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    outline: none;
+    color: var(--text);
+    background: var(--soft);
+    font: inherit;
+    font-size: 12px;
+    transition: border-color .14s var(--ease), box-shadow .14s var(--ease), background .14s var(--ease);
+}
+
+.saima-input,
+.saima-select {
+    height: 40px;
+    padding: 0 11px;
+}
+
+.saima-textarea {
+    min-height: 88px;
+    padding: 10px 11px;
+    line-height: 1.55;
+    resize: vertical;
+}
+
+.saima-json-editor {
+    min-height: 132px;
+    tab-size: 2;
+    color: color-mix(in srgb, var(--text) 90%, #2563eb);
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    font-size: 11px;
+    white-space: pre;
+}
+
+.saima-input:focus,
+.saima-select:focus,
+.saima-textarea:focus {
+    border-color: #60a5fa;
+    background: var(--card-solid);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, .12);
+}
+
+.saima-audit-card {
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--soft);
+}
+
+.saima-audit-card h3 {
+    margin: 0 0 5px;
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 850;
+}
+
+.saima-audit-card p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 650;
+    line-height: 1.5;
+}
+
+.saima-inspector-footer {
+    display: flex;
+    min-height: 74px;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 9px;
+    padding: 14px 20px;
+    border-top: 1px solid var(--line);
+    background: color-mix(in srgb, var(--card-solid) 94%, transparent);
+    backdrop-filter: blur(14px);
+}
+
+.saima-inspector-footer .saima-button {
+    height: 42px;
+    font-size: 11px;
+}
+
+/* Dark theme follows the canvas theme classes without requiring theme.js hooks. */
+body.theme-dark .saima-status--empty,
+html.theme-dark .saima-status--empty {
+    color: #cbd5e1;
+    background: rgba(100, 116, 139, .24);
+}
+
+body.theme-dark .saima-status--draft,
+html.theme-dark .saima-status--draft {
+    color: #93c5fd;
+    background: rgba(37, 99, 235, .24);
+}
+
+body.theme-dark .saima-status--review,
+html.theme-dark .saima-status--review {
+    color: #fde68a;
+    background: rgba(217, 119, 6, .22);
+}
+
+body.theme-dark .saima-status--confirmed,
+body.theme-dark .saima-status--completed,
+html.theme-dark .saima-status--confirmed,
+html.theme-dark .saima-status--completed {
+    color: #6ee7b7;
+    background: rgba(5, 150, 105, .24);
+}
+
+body.theme-dark .saima-status--stale,
+body.theme-dark .saima-status--failed,
+html.theme-dark .saima-status--stale,
+html.theme-dark .saima-status--failed {
+    color: #fca5a5;
+    background: rgba(220, 38, 38, .24);
+}
+
+body.theme-dark .saima-status--running,
+html.theme-dark .saima-status--running {
+    color: #c4b5fd;
+    background: rgba(124, 58, 237, .24);
+}
+
+body.theme-dark .saima-stale-note,
+body.theme-dark .saima-inline-error,
+body.theme-dark .saima-inspector-error,
+html.theme-dark .saima-stale-note,
+html.theme-dark .saima-inline-error,
+html.theme-dark .saima-inspector-error {
+    color: #fecaca;
+    border-color: rgba(248, 113, 113, .35);
+    background: rgba(127, 29, 29, .22);
+}
+
+body.theme-dark .saima-inspector,
+html.theme-dark .saima-inspector {
+    box-shadow: -24px 0 70px rgba(0, 0, 0, .42);
+}
+
+@media (max-width: 680px) {
+    .saima-inspector {
+        width: 100vw;
+    }
+
+    .saima-inspector-header,
+    .saima-inspector-body,
+    .saima-inspector-footer {
+        padding-left: 14px;
+        padding-right: 14px;
+    }
+
+    .saima-inspector-footer {
+        flex-wrap: wrap;
+    }
+
+    .saima-inspector-footer .saima-button {
+        flex-basis: calc(50% - 5px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .saima-inspector-layer,
+    .saima-inspector,
+    .saima-button,
+    .saima-status--running::before {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+
+/* Saima result review controls live on generated Output cards. */
+.output-img-wrap.saima-result-output .saima-result-review {
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    bottom: 6px;
+    z-index: 8;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px;
+    border: 1px solid rgba(148, 163, 184, .42);
+    border-radius: 10px;
+    background: rgba(15, 23, 42, .82);
+    color: #fff;
+    cursor: default;
+    backdrop-filter: blur(8px);
+}
+.saima-result-review .saima-result-state {
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: .04em;
+}
+.saima-result-review.is-approved .saima-result-state { color: #86efac; }
+.saima-result-review.is-invalid .saima-result-state { color: #fca5a5; }
+.saima-result-review.is-rejected .saima-result-state { color: #fde68a; }
+.saima-result-review .saima-result-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+}
+.saima-result-review button {
+    flex: 1 1 auto;
+    min-width: 42px;
+    padding: 3px 5px;
+    border: 1px solid rgba(255, 255, 255, .22);
+    border-radius: 6px;
+    background: rgba(255, 255, 255, .12);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1.2;
+    cursor: pointer;
+}
+.saima-result-review button:hover:not(:disabled) { background: rgba(255, 255, 255, .22); }
+.saima-result-review button:disabled { opacity: .48; cursor: default; }
+
+.saima-failed-runs {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+    padding: 8px;
+    border: 1px solid rgba(220, 38, 38, .22);
+    border-radius: 10px;
+    background: rgba(254, 242, 242, .8);
+}
+.saima-failed-title { color: #991b1b; font-size: 10px; font-weight: 800; }
+.saima-failed-run {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    color: #7f1d1d;
+    font-size: 9px;
+}
+.saima-failed-run > div { min-width: 0; display: flex; flex-direction: column; }
+.saima-failed-run span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saima-failed-run button {
+    flex: 0 0 auto;
+    padding: 4px 7px;
+    border: 1px solid rgba(220, 38, 38, .28);
+    border-radius: 6px;
+    background: #fff;
+    color: #b91c1c;
+    font-size: 9px;
+    font-weight: 800;
+    cursor: pointer;
+}
+.saima-failed-run button:disabled { opacity: .45; cursor: default; }
+.theme-dark .saima-failed-runs { background: rgba(127, 29, 29, .16); }
+
+.saima-supplement-btn {
+    width: calc(100% - 20px);
+    margin: 8px 10px 10px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 10px;
+}
+

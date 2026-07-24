@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>产品机会统一无限画布｜完整使用说明书</title>
+  <style>
+    :root{--ink:#16223a;--muted:#5f6f89;--line:#dce4ef;--bg:#f4f7fb;--card:#fff;--blue:#175cd3;--blue-soft:#edf4ff;--green:#067647;--green-soft:#e8f7ee;--amber:#a65d03;--amber-soft:#fff5e6;--red:#b42318;--red-soft:#fff0ef;--violet:#6941c6;--violet-soft:#f4f0ff;--shadow:0 10px 30px rgba(30,53,84,.07)}
+    *{box-sizing:border-box} html{scroll-behavior:smooth} body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.75 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+    header{padding:64px max(24px,calc((100vw - 1180px)/2));color:#fff;background:radial-gradient(circle at 87% 7%,#5288e8 0,transparent 29%),radial-gradient(circle at 65% -30%,#2e5dba 0,transparent 35%),linear-gradient(135deg,#102342,#193d78)}
+    header h1{max-width:860px;margin:0 0 12px;font-size:38px;line-height:1.2;letter-spacing:.01em} header p{max-width:830px;margin:0;color:#dce9ff;font-size:16px}.meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}.meta span,.tag{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:800}.meta span{border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.1);color:#f1f6ff}.tag.local{background:var(--green-soft);color:var(--green)}.tag.config{background:var(--blue-soft);color:var(--blue)}.tag.external{background:var(--amber-soft);color:var(--amber)}.tag.limit{background:var(--violet-soft);color:var(--violet)}.tag.warn{background:var(--red-soft);color:var(--red)}
+    .layout{display:grid;grid-template-columns:250px minmax(0,900px);gap:24px;max-width:1200px;margin:28px auto;padding:0 22px 64px}nav{position:sticky;top:16px;align-self:start;border:1px solid var(--line);border-radius:16px;background:rgba(255,255,255,.94);box-shadow:var(--shadow);padding:13px}nav b{display:block;padding:3px 8px 8px;font-size:13px}nav a{display:block;padding:5px 8px;border-radius:7px;color:#53637b;text-decoration:none;font-size:13px}nav a:hover{background:var(--blue-soft);color:var(--blue)}main{min-width:0}section{margin-bottom:22px;padding:28px;border:1px solid var(--line);border-radius:18px;background:var(--card);box-shadow:var(--shadow)}h2{margin:0 0 12px;font-size:23px;line-height:1.3}h3{margin:24px 0 9px;font-size:17px;line-height:1.4}h4{margin:18px 0 7px;font-size:15px}p{margin:9px 0}.lead{font-size:16px;color:#3e4e68}.muted{color:var(--muted)}code,kbd{font-family:"JetBrains Mono",Consolas,monospace;font-size:.9em}code{padding:1px 4px;border-radius:4px;background:#f0f3f8;color:#35425a}kbd{display:inline-block;padding:1px 6px;border:1px solid #cbd5e1;border-bottom-width:2px;border-radius:5px;background:#fff;color:#344054;white-space:nowrap}.callout{margin:15px 0;padding:13px 15px;border-left:4px solid var(--blue);border-radius:8px;background:var(--blue-soft);color:#28456e}.callout.warning{border-color:#d97706;background:var(--amber-soft);color:#7c4508}.callout.danger{border-color:#d92d20;background:var(--red-soft);color:#8c1d18}.callout.success{border-color:#12b76a;background:var(--green-soft);color:#075e3a}
+    table{width:100%;margin:12px 0;border-collapse:collapse;font-size:14px}th,td{padding:10px;vertical-align:top;border:1px solid var(--line);text-align:left}th{background:#f8fafc;color:#344054}ul,ol{margin:8px 0;padding-left:22px}li{margin:5px 0}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.mini-card{padding:15px;border:1px solid var(--line);border-radius:12px;background:#fbfcfe}.mini-card h3{margin:0 0 5px;font-size:15px}.mini-card p{margin:0;color:#52617a;font-size:13px}.flow{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:13px 0}.flow span{padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:#fff;font-size:13px;font-weight:800}.flow i{color:#8492a8;font-style:normal}.step{counter-reset:item}.step li{position:relative;padding-left:28px;list-style:none}.step li:before{position:absolute;left:0;top:3px;display:grid;place-items:center;width:19px;height:19px;border-radius:50%;background:var(--blue);color:#fff;content:counter(item);counter-increment:item;font-size:11px;font-weight:800}.two-col{columns:2;column-gap:28px}.no-break{break-inside:avoid}details{margin:9px 0;border:1px solid var(--line);border-radius:9px;background:#fff}summary{cursor:pointer;padding:10px 12px;font-weight:800;color:#344054}details>div{padding:0 12px 12px;color:#52617a}.small{font-size:13px}.checklist li::marker{color:var(--green)}
+    @media(max-width:860px){header{padding:42px 22px}header h1{font-size:30px}.layout{display:block;padding:0 14px 40px}nav{position:static;margin:18px 0}section{padding:21px}.grid{grid-template-columns:1fr}.two-col{columns:1}table{display:block;overflow-x:auto;white-space:normal}}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>产品机会统一无限画布<br>完整使用说明书</h1>
+    <p>一套本机优先的工作台：在同一张可缩放画布中管理资料、建立分析与生成链路、沉淀可复用模板，并保留结果、版本与本地文件轨迹。本说明书按当前工作区代码和页面实际功能整理，不把未配置的第三方模型能力写成已完成结果。</p>
+    <div class="meta"><span>版本口径：产品机会 v1.1</span><span>核对日期：2026-07-24</span><span>适用：Windows 本机单人使用</span><span>默认本机端口：3101</span></div>
+  </header>
+
+  <div class="layout">
+    <nav aria-label="目录">
+      <b>目录</b>
+      <a href="#read-first">1. 先读：功能状态与范围</a>
+      <a href="#start">2. 启动与首次准备</a>
+      <a href="#workspace">3. 项目与画布管理</a>
+      <a href="#types">4. 三类画布怎么选</a>
+      <a href="#basic">5. 普通画布基础操作</a>
+      <a href="#opportunity">6. 产品机会画布</a>
+      <a href="#materials">7. 素材导入与资料组织</a>
+      <a href="#processor">8. 处理节点、结果与版本</a>
+      <a href="#templates">9. 节点与工作流模板</a>
+      <a href="#generation">10. 生图、审核与导出</a>
+      <a href="#media">11. 图片、视频与局部编辑</a>
+      <a href="#smart">12. 智能画布</a>
+      <a href="#assets">13. 资产、提示词与工作流库</a>
+      <a href="#models">14. 模型、API 与外部引擎</a>
+      <a href="#persistence">15. 保存、回收与恢复</a>
+      <a href="#shortcuts">16. 快捷键与高效操作</a>
+      <a href="#playbooks">17. 推荐操作路径</a>
+      <a href="#limits">18. 边界、风险与排障</a>
+    </nav>
+
+    <main>
+      <section id="read-first">
+        <h2>1. 先读：功能状态与范围</h2>
+        <p class="lead">本工具不是固定步骤的向导，而是一张允许自由组合的本地画布。产品机会画布的默认起点为空白；“赛马计划”是可选的系统工作流模板，不会在新画布中强制插入。</p>
+        <p><span class="tag local">本机可用</span> 指不依赖模型即可完成的界面、组织、保存、导入、编辑或导出能力；<span class="tag config">需配置</span> 指需要在设置页填入连接信息；<span class="tag external">外部执行</span> 指实际结果、额度、时延与限制由所选模型/平台决定；<span class="tag limit">明确边界</span> 指当前产品主动不做或不应误解的能力。</p>
+        <div class="grid">
+          <article class="mini-card"><h3>产品机会 v1.1</h3><p>用于“素材 → 处理/分析 → 结果卡 → 模板/工作流 → 生图/导出”的可追溯自由探索。它有专门的模板库、项目目录、输入快照和回收区。</p></article>
+          <article class="mini-card"><h3>通用 Infinite Canvas</h3><p>保留图片、提示词、循环、LLM、API 生图、视频、ComfyUI、RunningHub、LTX Director 等节点式编排能力。</p></article>
+          <article class="mini-card"><h3>智能画布</h3><p>面向快速创作的卡片式画布，适合少量素材、提示词、循环与快速预览；与普通画布共享多数资产和模型接入。</p></article>
+          <article class="mini-card"><h3>兼容旧赛马画布</h3><p>已存在的 <code>saima-v1</code> 画布仍可打开和运行其手工分析/生成链路；它不是产品机会 v1.1 新建画布的默认流程。</p></article>
+        </div>
+        <div class="callout warning"><b>不要把“可选择模型”理解为“已经产生结果”。</b> 图像、视频、LLM、RunningHub、ModelScope、火山或 ComfyUI 均取决于本机配置、账号权限、余额、网络及模型输入限制。运行前先完成连接测试并确认费用。</div>
+      </section>
+
+      <section id="start">
+        <h2>2. 启动与首次准备</h2>
+        <ol class="step">
+          <li>在项目根目录双击 <code>启动产品机会统一无限画布.cmd</code>。</li>
+          <li>脚本会检查本机运行环境并监听 <code>127.0.0.1:3101</code>；服务已在运行时直接打开现有页面。</li>
+          <li>浏览器打开后先进入“项目工作台”。新用户先创建项目，再新建产品机会画布或普通/智能画布。</li>
+          <li>首次需要调用模型时，从主界面“API 设置”或“ComfyUI 设置”完成平台、模型和连接测试；先测试，不要直接在正式任务卡中试错。</li>
+        </ol>
+        <div class="callout success"><b>推荐顺序：</b>先建一个专用项目 → 新建一张产品机会画布 → 导入少量真实资料 → 跑一个自由节点验证模型与输出格式 → 再沉淀模板或批量生图。</div>
+        <details><summary>启动页打不开或端口被占用怎么办？</summary><div>先确认是否已有同一工具实例在运行；本版本默认只绑定本机回环地址 <code>127.0.0.1</code>。关闭重复的旧窗口/进程后再启动。若脚本提示缺失本地运行环境，不要把系统 Python 或密钥文件随意复制到其他位置，优先恢复本项目的 <code>runtime</code> 目录。</div></details>
+      </section>
+
+      <section id="workspace">
+        <h2>3. 项目与画布管理</h2>
+        <p>进入“无限画布”后首先看到项目工作台：左侧是项目列表，右侧是能平移与缩放的画布卡片看板，而不是直接进入编辑器。</p>
+        <table>
+          <thead><tr><th>对象</th><th>可做什么</th><th>使用提示</th></tr></thead>
+          <tbody>
+            <tr><td>项目</td><td>新建、改名、删除；切换后显示该项目下的画布卡片。</td><td>项目适合按产品、品类、研究主题或客户分开。删除前先确认其中没有仍需保留的画布。</td></tr>
+            <tr><td>普通/智能画布卡片</td><td>新建、打开、改名、拖动调整看板位置、剪切后粘贴到另一项目、归档、导出、删除。</td><td>右上角可重置看板视图、刷新。卡片类型会显示“普通”或“智能”。</td></tr>
+            <tr><td>产品机会画布</td><td>通过“新建产品机会画布”创建；创建后是空白的自由工作台，并写入 v1.1 工作流标识。</td><td>打开后主界面左侧会出现“节点管理”“工作流管理”入口。</td></tr>
+            <tr><td>画布回收站</td><td>恢复或永久删除已删除画布。</td><td>界面标注为 30 天后自动清理；对仍有价值的项目应先导出/备份，而不是把回收站当长期档案。</td></tr>
+          </tbody>
+        </table>
+        <p>普通画布的工作流还可从卡片菜单导出为 JSON，或导出为含资源的 ZIP；导入时会追加到当前画布。产品机会工作流则通过模板库实例化，模板与实例相互独立。</p>
+      </section>
+
+      <section id="types">
+        <h2>4. 三类画布怎么选</h2>
+        <table>
+          <thead><tr><th>类型</th><th>最适合</th><th>核心方式</th><th>不适合</th></tr></thead>
+          <tbody>
+            <tr><td><b>产品机会画布</b></td><td>市场/竞品资料分析、机会假设、策略沉淀、模板化研究、生图前的可追溯决策。</td><td>本地素材卡、处理节点、结果卡、语义连线、模板与工作流实例。</td><td>只想快速试一句提示词或做一次简单修图时，操作会偏重。</td></tr>
+            <tr><td><b>普通画布</b></td><td>多引擎、多提示词、多图、多分支、多循环的创作和自动化编排。</td><td>节点端口连线，清晰控制输入、输出、循环、模型任务和结果节点。</td><td>需要极简、快速卡片式试验时。</td></tr>
+            <tr><td><b>智能画布</b></td><td>灵感草图、素材整理、小批量创作、少量链路与快速预览。</td><td>卡片、素材 <code>@</code> 引用、智能分组、集中创作面板与级联运行。</td><td>必须审计每一步严格输入、分支和复杂工作流字段时。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="basic">
+        <h2>5. 普通画布基础操作</h2>
+        <h3>5.1 创建、移动、连线与视图</h3>
+        <ul>
+          <li><b>创建节点：</b>点击上方快捷栏，或在画布空白处右键。菜单可创建图片、提示词、循环、LLM、视频拆解、API/ModelScope/视频/RunningHub/ComfyUI/LTX Director、Output 等节点；不同画布类型会额外显示专属节点。</li>
+          <li><b>移动画布：</b>默认“小手”模式下，在空白处左键拖动即可平移；中键拖动也能平移。滚轮以鼠标位置为中心缩放，小地图可快速定位。</li>
+          <li><b>框选：</b>在产品机会画布切换为“箭头”模式后，空白处左键拖动可框选；<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> 追加选择。<kbd>Shift</kbd> + 左键始终平移。</li>
+          <li><b>连线：</b>从节点圆形端口拖到目标端口。生成节点拖到空白处会自动生成 Output；产品机会素材卡拖到空白处会弹出“创建处理节点”选择器并自动连线。</li>
+          <li><b>整理：</b>选中两个或更多节点后，点击小地图旁“整理选中”，按连接关系重排布局。</li>
+          <li><b>断线：</b>按住 <kbd>Shift</kbd> 在连接线上拖动，进入剪线模式；触碰到的连接会被删除。该操作会影响工作流，请先确认。</li>
+        </ul>
+        <h3>5.2 常见节点</h3>
+        <table>
+          <thead><tr><th>节点</th><th>用途</th><th>常见连接</th></tr></thead>
+          <tbody>
+            <tr><td>图片/媒体</td><td>上传、拖放或粘贴图片、视频、音频；用作参考素材或后续输入。</td><td>→ LLM、API 生图、视频、ComfyUI、RunningHub、分组。</td></tr>
+            <tr><td>提示词 / 提示词组</td><td>编写文本指令；可选提示词库模板。分组可统一输送多条提示词。</td><td>→ LLM、图像/视频生成、循环。</td></tr>
+            <tr><td>循环</td><td>设定轮次、变量、批次和串/并行逻辑，用于多卖点图、分镜或参数变体。</td><td>接提示词、图片或上游输出 → 生成节点。</td></tr>
+            <tr><td>LLM</td><td>文本对话、图片理解、视频关键帧理解、提示词改写/反推；输出可再连到生成节点。</td><td>接文本/媒体 → 图像、视频或下游文本任务。</td></tr>
+            <tr><td>Output</td><td>承接图片/视频结果，提供预览、下载、再次运行、复制提示词和继续编辑入口。</td><td>生成节点 → Output；Output 也可作为后续输入。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="opportunity">
+        <h2>6. 产品机会画布</h2>
+        <p class="lead">产品机会画布的重点是让“输入材料、AI 处理、人工判断、生成结果”分别留在不同卡片上，再用有语义的连接表达来源。它不会把竞品信息或模板示例自动写成我品事实。</p>
+        <h3>6.1 打开后会看到什么</h3>
+        <ul>
+          <li><b>左侧主导航：</b>当已打开产品机会画布时显示“节点管理”和“工作流管理”；它们管理跨画布复用的模板，不等同于管理当前画布上每一张卡。</li>
+          <li><b>浮动产品机会工作台：</b>包含“新建文字素材”“保存选中为工作流”“一键运行工作流”“导出当前结果”“回收区”，并可拖动到不会遮挡操作的位置。</li>
+          <li><b>卡片状态：</b>草稿、待输入/待补充数据、运行中、已生成、当前版本、旧版本、上游有新版本、失败、被阻断等状态直接附在节点或结果卡上。</li>
+          <li><b>当前状态面板：</b>代码保留了“当前节点提示/全局状态”的信息模型，但当前版本默认不常驻显示，以免遮挡画布与素材库。请以卡片状态、错误弹窗和结果版本为准。</li>
+        </ul>
+        <h3>6.2 专属节点与语义</h3>
+        <table>
+          <thead><tr><th>卡片/节点</th><th>作用</th><th>重点</th></tr></thead>
+          <tbody>
+            <tr><td>文件/图片素材卡</td><td>代表导入到当前项目目录的本地副本。</td><td>图片显示为图片节点；文档、表格、PDF、CSV 等为素材卡，可把解析出的内容提供给处理节点。</td></tr>
+            <tr><td>文字素材卡</td><td>录入人工判断、背景说明或缺失数据。</td><td>这是纯人工输入的入口；需要写入人为结论时先建文字素材卡，而不要伪装成 AI 输出。</td></tr>
+            <tr><td>素材组</td><td>把同一竞品、主题或资料包归在一起。</td><td>组内成员仍保留原始卡片；组可作为一个统一上游连接到处理节点。</td></tr>
+            <tr><td>处理节点</td><td>按节点模板、输入要求、分析提示词和输出格式调用文本模型。</td><td>会先检查必填输入；缺少时进入“待补充数据”，而不是生成貌似完整的结论。</td></tr>
+            <tr><td>输出素材卡（结果卡）</td><td>每次处理运行生成的独立结果。</td><td>可阅读、编辑、转为文字素材、继续连下游；重跑生成新卡，旧卡不覆盖。</td></tr>
+            <tr><td>工作流输入/输出接口</td><td>实例化模板时自动生成的边界接口。</td><td>必填输入未连接时，一键运行会被阻止。</td></tr>
+            <tr><td>核心假设 / 链接方向 / 视觉方向 / 任务组 / 生图任务</td><td>可从节点选择器调用的机会策略与生产节点。</td><td>用于把人工确认的机会方向转成主图、SKU 图、详情图或圈选修改等任务；并非新建画布的强制步骤。</td></tr>
+          </tbody>
+        </table>
+        <div class="callout"><b>关系不是装饰。</b> 连接会标记为“分析输入、输出素材引用、视觉参考、参考图输入、版本迭代、工作流输入/输出”等。请用连接表达证据来源，避免把素材、判断与生成图混在一个文本框里。</div>
+      </section>
+
+      <section id="materials">
+        <h2>7. 素材导入与资料组织</h2>
+        <h3>7.1 导入方式与支持范围</h3>
+        <ul>
+          <li>将图片或支持的文件拖入产品机会画布；也可在画布内新建文字素材。普通画布支持上传、拖放和粘贴媒体。</li>
+          <li>产品机会导入器支持常见图片、PDF、DOC/DOCX、XLS/XLSX/XLSM、CSV、TXT、Markdown、JSON 等资料；单次导入会按当前实现限制为最多 50 个文件。</li>
+          <li>导入后文件会复制到当前画布的本地项目目录，而不是只记住原始磁盘路径，因此源文件移动后仍可追溯。</li>
+          <li>表格会作为一个表格素材卡导入。工作簿内嵌图片不会被自动拆成独立图片资产，也不会自动作为模型参考图传入。</li>
+        </ul>
+        <h3>7.2 推荐的资料组织方法</h3>
+        <div class="flow"><span>市场数据表</span><i>＋</i><span>竞品素材组</span><i>＋</i><span>我品身份图</span><i>＋</i><span>文字补充</span><i>→</i><span>处理/策略节点</span></div>
+        <table>
+          <thead><tr><th>资料类型</th><th>建议卡片</th><th>注意事项</th></tr></thead>
+          <tbody>
+            <tr><td>市场数据、商品清单、销量/评价导出</td><td>文件素材卡</td><td>尽量保留观察周期、字段解释与数据来源。市场总结只应基于输入实际存在的字段；没有真实销售额时，只有同时有现价和收货人数才可使用“估算销售额 = 现价 × 收货人数”。</td></tr>
+            <tr><td>竞品页面图、详情图、包装图</td><td>图片素材卡 + 竞品素材组</td><td>一个素材组建议代表一个竞品主体，便于后续单竞品和横向比较。</td></tr>
+            <tr><td>我品产品/包装身份证明</td><td>图片素材卡，并标明为我品</td><td>涉及具体产品或包装的生成任务必须有我品身份参考；竞品参考不能替代我品事实。</td></tr>
+            <tr><td>已知限制、访谈笔记、缺失字段</td><td>文字素材卡</td><td>写清楚“事实、判断、待核实”三类信息，不要把推测伪装成原始数据。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="processor">
+        <h2>8. 处理节点、结果与版本</h2>
+        <h3>8.1 从素材创建处理节点</h3>
+        <ol class="step">
+          <li>从素材卡或结果卡的输出端口拖向画布空白处。</li>
+          <li>在弹出的选择器中选择“系统节点、自由定义节点或用户预制节点”。</li>
+          <li>系统会在松开位置放置节点，并自动建立输入连接；还可继续连入其他素材、文字或结果。</li>
+          <li>在节点中确认名称、输入要求、分析提示词要求和输出格式要求。</li>
+          <li>点击运行。模型调用前会固定本次上游输入快照；结果回写为独立输出素材卡。</li>
+        </ol>
+        <h3>8.2 系统预置处理模板</h3>
+        <table>
+          <thead><tr><th>模板</th><th>输入与作用</th><th>输出边界</th></tr></thead>
+          <tbody>
+            <tr><td>自由节点</td><td>由用户自行定义分析问题与输出格式，可接文件、图片、文字、结果。</td><td>适合临时研究；成熟后可保存为用户模板。</td></tr>
+            <tr><td>市场总结</td><td>接市场数据及补充材料，检查观察期、字段可用性和规模口径。</td><td>输出市场结构、可追溯图表、价格段、机会/风险和数据缺口；不得编造数值。</td></tr>
+            <tr><td>竞品总结</td><td>接竞品素材组、文件、图片或文字。</td><td>输出单竞品分析；多竞品时补充横向比较。</td></tr>
+            <tr><td>视觉分析</td><td>接图片、截图、文档图片、文字说明或已有结果。</td><td>输出风格、构图、配色、光感、背景、信息组件、可借鉴规律与提示词初稿。</td></tr>
+            <tr><td>竞品仿图</td><td>接竞品视觉材料或视觉分析结果。</td><td>只给出可借鉴策略、视觉方向和提示词，不直接调用图像模型，也不应复制竞品品牌/包装/可识别文案。</td></tr>
+            <tr><td>通用生图</td><td>接策略/提示词和可选参考图。</td><td>形成最终提示词、参考图清单、模型配置与图片结果版本；生成本身仍依赖已配置的图像模型。</td></tr>
+          </tbody>
+        </table>
+        <h3>8.3 缺口、失败、重跑与版本</h3>
+        <ul>
+          <li><b>输入不足：</b>缺少必填素材、分析提示词或输出格式时，节点转为“待补充数据”，列出缺口。补文字素材或补连资料后再运行。</li>
+          <li><b>连接/模型错误：</b>会显示失败原因，不应静默换模型。连接类失败不要自动重试，避免上游已受理任务导致重复扣费；由用户主动重试。</li>
+          <li><b>再次运行：</b>创建新的结果卡并使旧结果变为旧版本，不覆盖历史。下游处理节点会标为上游有更新，需由用户决定是否改连或重跑。</li>
+          <li><b>删除保护：</b>仍被下游引用的结果卡不能直接删除，必须先断开或改连下游关系；删除后会进入本画布回收区。</li>
+          <li><b>富文本阅读：</b>结果卡可在阅读面板中把 Markdown 展示为富文本；阅读不会修改原始内容。</li>
+        </ul>
+      </section>
+
+      <section id="templates">
+        <h2>9. 节点与工作流模板</h2>
+        <h3>9.1 节点管理</h3>
+        <p>在产品机会画布打开时，主界面左侧“节点管理”打开模板库。可搜索名称/分类/标签、筛选分类、新建、使用、复制、编辑和删除用户模板。</p>
+        <ul>
+          <li><b>系统预置节点：</b>可查看和“编辑并另存”为用户预制节点；原系统模板保持只读。</li>
+          <li><b>用户预制节点：</b>可编辑名称、分类、标签、输入要求 JSON、分析提示词、输出格式与稳定输出字段。</li>
+          <li><b>从画布沉淀：</b>处理节点成熟后，可在节点内“保存为模板”。模板保存的是配置；历史结果及已有实例不会被回写。</li>
+          <li><b>版本：</b>模板更新生成后，已创建的节点、工作流实例和历史输出仍保留自己的快照版本。</li>
+        </ul>
+        <h3>9.2 工作流管理</h3>
+        <ol class="step">
+          <li>框选需要复用的处理节点或子流程节点。</li>
+          <li>在浮动工作台点击“保存选中为工作流”；填写名称、分类、用途，以及自动识别出的输入槽位名称与必填性。</li>
+          <li>在“工作流管理”里可搜索、按分类查看、实例化、复制、编辑和删除用户模板；系统工作流编辑会先复制。</li>
+          <li>实例化后，画布会产生独立节点、连线和输入/输出接口。调整实例不会改写来源模板。</li>
+          <li>连接好必填输入后，选中该实例内任一节点，点击“一键运行工作流”。</li>
+        </ol>
+        <div class="callout"><b>一键运行的规则：</b>先检查必填输入，再按依赖顺序执行处理节点。某一节点缺数据或失败时，只阻断依赖它的下游分支；互不依赖的分支仍可继续。系统预置“赛马计划”是可选工作流模板，仍可实例化并微调。</div>
+      </section>
+
+      <section id="generation">
+        <h2>10. 生图、审核与导出</h2>
+        <h3>10.1 产品机会生成任务</h3>
+        <p>产品机会节点选择器中的“生图节点/素材任务节点”用于把已确认的策略、视觉方向、提示词与参考图转成具体任务。可拆分主图方图、主图长图、SKU 图、详情图和圈选修改等任务。</p>
+        <ul>
+          <li>任务保留提示词、参考图、尺寸、数量、模型和配置版本。修改这些配置后应视为新版本，而不是覆盖旧图。</li>
+          <li>产品/包装画面需要连接当前我品身份参考；纯场景、抽象风格画面可不强制。竞品材料只可作为视觉参考，不能自动变为我品事实。</li>
+          <li>可选择范围后打开批量生图确认：全部、主图、SKU、详情、圈选修改或当前选择。确认后按队列逐张提交；暂停只阻止后续提交，不取消已提交任务。</li>
+          <li>生成图可标记“通过”或淘汰。只有标记通过的图片才会进入产品机会的批量确认导出。</li>
+        </ul>
+        <h3>10.2 导出</h3>
+        <table>
+          <thead><tr><th>导出对象</th><th>方式</th><th>结果</th></tr></thead>
+          <tbody>
+            <tr><td>当前结果卡 / 工作流输出</td><td>浮动工作台“导出当前结果”，选择 Markdown、Word 或 PDF。</td><td>正文、父节点、模板版本、运行时间等组织为本地文档。</td></tr>
+            <tr><td>机会策略文档</td><td>对已确认的核心假设、链接方向、视觉方向执行导出。</td><td>生成 Markdown/Word/PDF 的策略摘要；若没有确认的核心假设或链接方向，会阻止导出。</td></tr>
+            <tr><td>我品产品介绍</td><td>对已确认的我品产品文档执行导出。</td><td>生成 Markdown/Word/PDF。</td></tr>
+            <tr><td>已通过图片</td><td>给通过的图片执行批量确认导出，并填写产品款式编码。</td><td>按“产品编码_链接编号-链接名称_图片类型_序号.png”命名；未审核或未通过图片不会进入该导出。</td></tr>
+          </tbody>
+        </table>
+        <div class="callout warning"><b>审核是人工动作。</b> 工具记录任务与图片版本，但不会自动判断视觉质量、合规性、是否侵权或是否真的适合上线。请在导出前人工检查产品身份、文案、尺寸、版权与平台规则。</div>
+      </section>
+
+      <section id="media">
+        <h2>11. 图片、视频与局部编辑</h2>
+        <table>
+          <thead><tr><th>能力</th><th>如何使用</th><th>边界</th></tr></thead>
+          <tbody>
+            <tr><td>预览、下载与再运行</td><td>在 Output 或媒体预览中查看结果、切换图片、下载单张/全部、复制提示词、再次运行。</td><td>再次运行会向配置的外部提供方重新提交任务。</td></tr>
+            <tr><td>裁剪与缩放</td><td>打开图片编辑器，选择自由、原图、1:1、4:3、3:4、16:9、9:16、3:2、2:3 等比例；可应用裁剪或调整显示缩放。</td><td>裁剪是新的画布输出，不改写原始文件。</td></tr>
+            <tr><td>扩图（outpaint）</td><td>在编辑器拖动外扩边界并设置画面比例；随后送入支持的生成/编辑链路。</td><td>是否真的补全画面取决于下游模型。</td></tr>
+            <tr><td>画笔标注 / 圈选修改</td><td>使用自由画笔、矩形、椭圆、数字标签或文字标签，设置颜色和笔刷大小；将标注与原图传给下游编辑任务。</td><td>标注能说明“改哪里”，不能保证供应商严格只改该区域。</td></tr>
+            <tr><td>遮罩</td><td>在编辑器涂绘目标区域，可生成 mask 参考图。</td><td>普通 API 生图并不为所有供应商统一传递专用 mask 字段；严格局部重绘请使用明确支持 inpaint/mask 的工作流或模型。</td></tr>
+            <tr><td>宫格切分 / 拼接</td><td>选择 1×2、2×1、2×2、2×3、3×2、3×3 等预设，或自定义水平/垂直切线；智能画布还支持宫格拼接与输出尺寸选择。</td><td>适合拆分分镜、宫格图和卖点图；切分不等同于生成新画面。</td></tr>
+            <tr><td>图层合成</td><td>从输出预览或图片编辑器打开图层合成入口，将多张图片组织后继续使用。</td><td>合成后的视觉一致性仍需人工检查。</td></tr>
+            <tr><td>视频帧与 360 全景</td><td>视频素材可预览并导出首帧/当前帧/尾帧；智能画布提供全景预览与导出当前视角画面。</td><td>本地视频是否能直接送到第三方 API，受供应商对公网 URL、大小和格式的限制。</td></tr>
+          </tbody>
+        </table>
+        <h3>视频拆解</h3>
+        <p>普通画布和智能画布都有“视频拆解”入口。后端会从完整时长均匀抽取最多 12 张关键帧，输出证据边界、脚本/故事骨架、节拍、镜头语言、连续性账本、逐段重建提示词和待人工确认项。未从关键帧确认的信息会被标为待确认，而不是作为事实输出。</p>
+      </section>
+
+      <section id="smart">
+        <h2>12. 智能画布</h2>
+        <p>智能画布是卡片式快速创作界面。它和普通画布共用画布保存、模型接入、资产库、提示词库和大部分图片编辑能力，但使用更少、更自动化的连接。</p>
+        <div class="grid">
+          <article class="mini-card"><h3>素材与 @ 引用</h3><p>可上传图片、视频或音频，也可从资产库拖入；提示词中可使用 <code>@素材名</code> 加入媒体上下文。</p></article>
+          <article class="mini-card"><h3>智能分组</h3><p>可将图片、提示词和循环成员吸收进容器，自动排列并作为统一内容单元移动或运行。</p></article>
+          <article class="mini-card"><h3>循环与级联</h3><p>批量运行多轮变化指令或多批素材，保留当前轮次的上下文与日志。</p></article>
+          <article class="mini-card"><h3>工作流交换</h3><p>支持导入/导出 JSON 或含资源的 ZIP，选中后可保存或继续改造。</p></article>
+        </div>
+        <p>智能画布有运行日志、快捷键面板、资产侧栏和全局预览。图片编辑器额外提供全景预览、视频帧导航，以及宫格切分/拼接。</p>
+      </section>
+
+      <section id="assets">
+        <h2>13. 资产、提示词与工作流库</h2>
+        <table>
+          <thead><tr><th>库</th><th>能管理什么</th><th>典型用途</th></tr></thead>
+          <tbody>
+            <tr><td>画布资产侧栏</td><td>选择资产库/分组，拖入素材或把输出保存到当前分组；新建分组、预览和复用。</td><td>把常用产品图、背景、角色、图标或已确认输出跨画布复用。</td></tr>
+            <tr><td>全局素材库</td><td>图片、视频、音频等资产的上传、预览、重命名、分类、移动、下载、批量选择和删除；可挂接共享文件夹。</td><td>建立可检索的素材资产池，而不是每次从外部磁盘重复上传。</td></tr>
+            <tr><td>提示词库</td><td>提示词库、分类和条目的新建、编辑、删除、搜索；普通和智能画布可从模板面板取用。</td><td>沉淀镜头、风格、产品、人物、灯光等可重复片段。</td></tr>
+            <tr><td>普通画布工作流库</td><td>选中节点及内部连接后导出 JSON/ZIP，也可保存到资产库、导入、搜索、重命名和删除。</td><td>复用复杂的 ComfyUI/RunningHub/API 节点组合。</td></tr>
+            <tr><td>产品机会模板库</td><td>节点模板与工作流模板分开管理；系统模板只读、用户模板可更新。</td><td>复用市场总结、竞品分析、视觉策略和自建子流程。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="models">
+        <h2>14. 模型、API 与外部引擎</h2>
+        <p>设置页的作用是保存本机后端连接配置，不应在页面回显完整 Key。请只把密钥存于本机受控环境，导出工作流或分享截图前检查是否包含敏感配置。</p>
+        <table>
+          <thead><tr><th>接入</th><th>当前用途</th><th>前置条件</th></tr></thead>
+          <tbody>
+            <tr><td>通用 API 提供方</td><td>图像、视频、聊天/LLM；可保存请求地址、协议、Key、模型列表并测试连接。</td><td><span class="tag config">需配置</span> 正确地址、协议、认证与可用模型。</td></tr>
+            <tr><td>产品机会文本处理</td><td>产品机会处理节点统一绑定当前维护的 <code>gpt-5.6-terra</code>；模型缺失时显示错误。</td><td><span class="tag config">需配置</span> 存在能提供该模型的文本提供方。</td></tr>
+            <tr><td>产品机会 API 生图</td><td>产品机会的 API 生图节点统一绑定 <code>gpt-image-2</code>。</td><td><span class="tag config">需配置</span> 存在能提供该模型的图像提供方。</td></tr>
+            <tr><td>ModelScope</td><td>图片、聊天/VL 模型、LoRA 等调用；普通画布可选相关生成节点。</td><td><span class="tag external">外部执行</span> Token、模型可用性和额度由平台决定。</td></tr>
+            <tr><td>ComfyUI</td><td>连接本地/局域网实例，导入 API JSON，暴露图片、视频、音频、文本、LoRA、seed、分辨率等字段，运行自定义工作流。</td><td><span class="tag config">需配置</span> 先在 ComfyUI 设置中添加可达实例。</td></tr>
+            <tr><td>RunningHub</td><td>调用云端 AI 应用、工作流和模型，提交异步任务、查询状态、上传素材、读取字段。</td><td><span class="tag external">外部执行</span> 需要 Key、余额和平台允许的输入。</td></tr>
+            <tr><td>视频 / LTX Director / 即梦 CLI 等</td><td>普通画布提供相关节点或独立入口。</td><td><span class="tag external">外部执行</span> 时长、比例、人物一致性、参考图数量和审核规则由具体模型决定。</td></tr>
+          </tbody>
+        </table>
+        <div class="callout"><b>连接测试与实际生成不同。</b> 连接测试验证地址、鉴权和模型列表是否可达；它不代表一次真实生成一定成功，也不应替代正式任务的人工确认。</div>
+      </section>
+
+      <section id="persistence">
+        <h2>15. 保存、回收与恢复</h2>
+        <h3>15.1 自动保存与并发</h3>
+        <p>画布会保存节点、连线、视口、参数、输出、运行状态和日志。仅打开画布不会推进内容版本；当有保存冲突时，服务端会拒绝陈旧写入而不是直接覆盖较新的内容。单人本地使用仍建议避免在两个窗口同时编辑同一字段。</p>
+        <h3>15.2 产品机会本地目录</h3>
+        <p>每张产品机会画布在 <code>output/product_opportunities/&lt;画布ID&gt;</code> 下维护工作区，包含以下类型的内容：</p>
+        <table><thead><tr><th>目录/内容</th><th>保存什么</th></tr></thead><tbody>
+          <tr><td><code>source_assets/</code></td><td>导入的原始本地副本。</td></tr>
+          <tr><td><code>analysis_snapshots/</code></td><td>处理节点每次运行时固定的输入快照。</td></tr>
+          <tr><td><code>node_outputs/</code></td><td>结果卡、人工编辑版本与 Markdown 输出。</td></tr>
+          <tr><td><code>generation/</code></td><td>生图配置、运行记录、结果与圈选编辑记录。</td></tr>
+          <tr><td><code>confirmed_exports/</code></td><td>已确认图片与导出的方案文档。</td></tr>
+          <tr><td><code>recycle_bin/</code></td><td>可恢复的删除节点及关联连接。</td></tr>
+        </tbody></table>
+        <h3>15.3 回收与删除</h3>
+        <ul>
+          <li>画布级删除先进入项目工作台回收站；产品机会节点删除会写入该画布的回收区。</li>
+          <li>回收区可以恢复，恢复的节点会避免覆盖当前同 ID 内容，并相对原位置错开。</li>
+          <li>“永久删除”不可恢复；删除前先确认目标和导出需求。</li>
+          <li>模板删除不影响已实例化节点、工作流和历史结果；用户模板可在模板库回收机制中恢复。</li>
+        </ul>
+      </section>
+
+      <section id="shortcuts">
+        <h2>16. 快捷键与高效操作</h2>
+        <table>
+          <thead><tr><th>操作</th><th>普通/产品机会画布</th><th>智能画布</th></tr></thead>
+          <tbody>
+            <tr><td>删除选择</td><td><kbd>Delete</kbd> / <kbd>Backspace</kbd>。输入框和文本编辑区保留原生删除；被下游引用的产品机会结果卡会受保护。</td><td><kbd>Delete</kbd> / <kbd>Backspace</kbd>。</td></tr>
+            <tr><td>复制 / 粘贴</td><td><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>C</kbd> / <kbd>V</kbd>。副本使用新 ID、错开位置，多选只保留选区内部连接；节点副本清除运行态和外部结果引用。</td><td>同样支持复制/粘贴已选卡片；也可粘贴剪贴板图片或从素材库复制的资产。</td></tr>
+            <tr><td>撤销</td><td><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Z</kbd>。</td><td><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Z</kbd>。</td></tr>
+            <tr><td>分组</td><td><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>G</kbd> 对选中图片分组。</td><td><kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>G</kbd> 分组；<kbd>Ctrl</kbd>/<kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>G</kbd> 尝试解组。</td></tr>
+            <tr><td>画布总览</td><td>按 <kbd>Z</kbd> 进入/退出全局缩放预览；点击节点可聚焦。</td><td>按 <kbd>Z</kbd> 进入/退出全局缩放预览。</td></tr>
+            <tr><td>资产侧栏</td><td>点击工具栏“资产库”。</td><td>按 <kbd>A</kbd> 打开/收起资产库。</td></tr>
+            <tr><td>剪线</td><td>按住 <kbd>Shift</kbd> 在连接线上拖动；<kbd>Shift</kbd> + 左键拖动空白处仍可平移。</td><td>使用连接编辑/删除交互；不要把普通画布剪线习惯直接套用到复杂智能分组。</td></tr>
+            <tr><td>预览导航</td><td>Output 预览打开时用 <kbd>←</kbd>/<kbd>→</kbd> 切换可用结果，<kbd>Esc</kbd> 关闭。</td><td>预览图片或视频时可用 <kbd>←</kbd>/<kbd>→</kbd> 切换图片或寻找视频帧，<kbd>Esc</kbd> 关闭。</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="playbooks">
+        <h2>17. 推荐操作路径</h2>
+        <h3>路径 A：从真实市场资料得到可复用分析</h3>
+        <div class="flow"><span>新建产品机会画布</span><i>→</i><span>导入数据表/截图</span><i>→</i><span>文字补充观察期</span><i>→</i><span>市场总结节点</span><i>→</i><span>查看缺口/结果</span><i>→</i><span>保存为模板</span></div>
+        <ol class="step"><li>先为数据表补充观察期、口径和缺失字段，不要让模型猜测。</li><li>从数据表连接到“市场总结”节点；运行前确认输入要求和输出格式。</li><li>结果卡中区分原始字段、计算、推断和待补数据；需要时把满意节点保存为模板。</li></ol>
+        <h3>路径 B：竞品视觉策略到我品生图</h3>
+        <div class="flow"><span>竞品图/页面图</span><i>→</i><span>竞品素材组</span><i>→</i><span>视觉分析或竞品仿图</span><i>→</i><span>策略结果卡</span><i>＋</i><span>我品身份图</span><i>→</i><span>通用生图/生图任务</span></div>
+        <ol class="step"><li>竞品图只作为视觉参考，不能替代我品产品事实。</li><li>先得到策略、可借鉴规律和提示词草稿；对于涉及包装/产品的画面，必须再连接我品身份参考。</li><li>生成后人工选择通过图片；需要局部修改时先圈选标注，形成新的任务版本。</li></ol>
+        <h3>路径 C：把成熟子流程变成一键工作流</h3>
+        <div class="flow"><span>框选子流程</span><i>→</i><span>保存为工作流</span><i>→</i><span>定义输入槽位</span><i>→</i><span>新画布实例化</span><i>→</i><span>连接必填输入</span><i>→</i><span>一键运行</span></div>
+        <ol class="step"><li>仅选择真正可复用的处理节点与内部连线，避免把某次项目的临时结果卡一起固化为模板事实。</li><li>检查自动识别的输入/输出接口，改成业务上易懂的名字，标明必填性。</li><li>实例化后可修改当前节点和参数；要让模板升级，请显式编辑/更新模板，不要指望实例自动回写。</li></ol>
+      </section>
+
+      <section id="limits">
+        <h2>18. 边界、风险与排障</h2>
+        <h3>18.1 当前明确边界</h3>
+        <ul class="checklist">
+          <li>本版本面向单人本机使用，不提供多人协作、评论、权限或云端实时同步。</li>
+          <li>不做网页链接自动抓取、登录态浏览或平台自动化；网页资料应先下载、导出或截图后导入。</li>
+          <li>首版不提供 Word/PDF/Excel 的局部页、工作表或单元格范围选择；文件会按可解析正文作为整体输入。</li>
+          <li>不自动覆盖旧结果或旧生成图，不自动修改模板，不在用户未点击运行时自动发起分析/生图。</li>
+          <li>不把竞品、市场页面、模板示例或模型推测自动变为我品事实。</li>
+          <li>不以“高点击率”单指标替代真实业务评估；创意/商品判断仍需结合转化、ROI、成交与人工审核。</li>
+        </ul>
+        <h3>18.2 常见问题</h3>
+        <details><summary>处理节点显示“待补充数据”</summary><div>检查节点的必填输入是否真的已连接；检查所连素材类型是否符合要求；再补一张文字素材卡写明关键缺失信息。确认节点有“分析提示词要求”和“输出格式要求”。</div></details>
+        <details><summary>处理节点或生图节点提示模型不可用</summary><div>到 API 设置确认该提供方已配置、连接测试可通过、模型列表中存在所需模型。产品机会文本节点需要 <code>gpt-5.6-terra</code>，API 生图节点需要 <code>gpt-image-2</code>；工具不会悄悄改用另一个模型。</div></details>
+        <details><summary>删不掉一张旧结果卡</summary><div>该结果仍被下游节点引用。先检查连接线，断开或将下游改连到其他结果，再删除。这样可避免悄悄破坏已建立的工作流。</div></details>
+        <details><summary>工作流“一键运行”没有开始</summary><div>先选中该工作流实例内的任一节点，确认只有一个可识别实例；再检查左侧输入接口是否有全部必填素材连接。若某分支失败，补齐/修复后从问题节点重跑受阻分支。</div></details>
+        <details><summary>图片编辑后模型没有严格只改圈选区域</summary><div>圈选/遮罩表达的是修改意图。请使用明确支持 inpaint/mask 的模型或工作流，并在提示词中限定“仅修改标注/白色区域，其余保持不变”；不同供应商的局部编辑精度并不一致。</div></details>
+        <details><summary>外部视频 API 不接受本地视频</summary><div>部分平台只接收公网可访问 URL 或限制文件体积/编码。工具有云端上传入口，但是否成功仍由对象存储与平台规则决定；可先导出关键帧作为图像输入。</div></details>
+        <div class="callout danger"><b>安全提醒：</b>不要把 API Key、包含密钥的配置文件或敏感源素材打进工作流 ZIP 后对外发送。对外导出前检查文档、提示词、文件名和截图中的产品/账号信息。</div>
+        <p class="small muted"><b>核对依据：</b>本说明书以当前工作区的项目工作台、普通/智能/产品机会画布页面、产品机会工作区接口、模板基线、启动脚本与回归测试为准。它描述的是可见功能和本地代码边界；未对每个付费或第三方模型执行真实生成验收。</p>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

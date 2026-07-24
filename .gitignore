@@ -1,0 +1,39 @@
+# Credentials — configure them locally through the API settings screen.
+API/.env
+API/*.env
+!API/.env.example
+.env
+.env.*
+!.env.example
+
+# Local workspaces, uploads, generated media, and browser/session state.
+assets/input/
+assets/output/
+assets/library/
+assets/uploads/
+output/
+history.json
+global_config.json
+data/canvases/
+data/conversations/
+data/saima/
+data/media_previews/
+data/projects.json
+data/runninghub_workflows.json
+data/shared_folders.json
+data/storage_settings.json
+
+# Legacy machine-specific environments. runtime-portable/ is the committed runtime.
+runtime/
+python/
+packages/
+.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+__runtime_portability_check/
+
+# OS/editor noise.
+.DS_Store
+Thumbs.db
+.vscode/

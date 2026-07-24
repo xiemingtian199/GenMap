@@ -1,0 +1,86 @@
+import io
+import json
+import shutil
+import unittest
+import zipfile
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import opportunity_workspace
+
+
+FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "opportunity_workspace"
+
+
+def _xlsx_with_embedded_media() -> bytes:
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\" />")
+        archive.writestr("xl/workbook.xml", "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" />")
+        archive.writestr("xl/media/image1.png", b"embedded-image-bytes")
+    return stream.getvalue()
+
+
+class OpportunitySpreadsheetImportTests(unittest.TestCase):
+    def setUp(self):
+        if FIXTURE_ROOT.exists():
+            shutil.rmtree(FIXTURE_ROOT)
+        FIXTURE_ROOT.mkdir(parents=True)
+        self.app = FastAPI()
+        self.app.include_router(opportunity_workspace.build_router(output_dir=str(FIXTURE_ROOT / "output")))
+
+    def tearDown(self):
+        if FIXTURE_ROOT.exists():
+            shutil.rmtree(FIXTURE_ROOT)
+
+    def test_xlsx_import_keeps_only_the_workbook_asset(self):
+        workbook = _xlsx_with_embedded_media()
+        with TestClient(self.app) as client:
+            response = client.post(
+                "/api/opportunity/workspaces/canvas-1/assets",
+                files={"files": ("market.xlsx", workbook, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(len(payload["files"]), 1)
+        asset = payload["files"][0]
+        self.assertEqual(asset["name"], "market.xlsx")
+        self.assertEqual(asset["media_kind"], "spreadsheet")
+        self.assertEqual(Path(asset["absolute_path"]).read_bytes(), workbook)
+        self.assertNotEqual(asset.get("source"), "xlsx_embedded_media")
+
+        manifest = json.loads((FIXTURE_ROOT / "output" / "product_opportunities" / "canvas-1" / "workspace_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest["assets"]), 1)
+        self.assertEqual(manifest["assets"][0]["media_kind"], "spreadsheet")
+
+
+class OpportunitySystemTemplateTests(unittest.TestCase):
+    def test_ecommerce_strategy_and_detail_page_templates_are_available(self):
+        library = opportunity_workspace.default_template_library()
+        templates = library["node_templates"]
+
+        strategy = templates["ecommerce-strategy"]
+        detail_page = templates["detail-page-planning"]
+
+        self.assertTrue(strategy["immutable"])
+        self.assertEqual(strategy["version"], 2)
+        self.assertEqual(strategy["category"], "策略")
+        self.assertTrue(any(item["required"] for item in strategy["input_requirements"]))
+        self.assertIn("消费者购买决策链", strategy["prompt"])
+        self.assertIn("商品身份通常只承担识别和筛选作用", strategy["prompt"])
+        self.assertIn("消费者购买决策链", strategy["output_requirements"])
+        self.assertIn("主利益必须优先承接需求或痛点", strategy["output_requirements"])
+
+        self.assertTrue(detail_page["immutable"])
+        self.assertEqual(detail_page["category"], "策略")
+        self.assertEqual(
+            [item["name"] for item in detail_page["input_requirements"][:2]],
+            ["平台与商品信息", "产品实拍或商品图"],
+        )
+        self.assertIn("6–10", detail_page["output_requirements"])
+
+if __name__ == "__main__":
+    unittest.main()

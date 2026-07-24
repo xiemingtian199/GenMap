@@ -1,0 +1,279 @@
+{
+  "active_library_id": "default",
+  "libraries": [
+    {
+      "id": "default",
+      "name": "默认资产库",
+      "type": "asset",
+      "categories": [
+        {
+          "id": "cat_97cd188fb21c",
+          "name": "产品",
+          "type": "image",
+          "items": [
+            {
+              "id": "asset_d8775100851c",
+              "name": "主图-06",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_d60fce802a34_%E4%B8%BB%E5%9B%BE-06.jpg",
+              "kind": "image",
+              "created_at": 1784871997368,
+              "registrations": {}
+            },
+            {
+              "id": "asset_ef2f30bf5a3a",
+              "name": "主图-05",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_839f50244b24_%E4%B8%BB%E5%9B%BE-05.jpg",
+              "kind": "image",
+              "created_at": 1784871997356,
+              "registrations": {}
+            },
+            {
+              "id": "asset_b18456670dbd",
+              "name": "主图-04",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_d68097aef5e7_%E4%B8%BB%E5%9B%BE-04.jpg",
+              "kind": "image",
+              "created_at": 1784871997343,
+              "registrations": {}
+            },
+            {
+              "id": "asset_72a215e0b2fd",
+              "name": "主图-03",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_aee42c2266bc_%E4%B8%BB%E5%9B%BE-03.jpg",
+              "kind": "image",
+              "created_at": 1784871997332,
+              "registrations": {}
+            },
+            {
+              "id": "asset_cb5491f17f71",
+              "name": "主图-01",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_8d359c362c1c_%E4%B8%BB%E5%9B%BE-01.png",
+              "kind": "image",
+              "created_at": 1784871997319,
+              "registrations": {}
+            },
+            {
+              "id": "asset_1ab6ade5cb72",
+              "name": "主图-04",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_e0f1cfea7ef7_%E4%B8%BB%E5%9B%BE-04.jpg",
+              "kind": "image",
+              "created_at": 1784790825636,
+              "registrations": {}
+            },
+            {
+              "id": "asset_68e7c01aefb1",
+              "name": "主图-03",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_caef05bd8e2b_%E4%B8%BB%E5%9B%BE-03.jpg",
+              "kind": "image",
+              "created_at": 1784790820812,
+              "registrations": {}
+            },
+            {
+              "id": "asset_a356c0d993a9",
+              "name": "主图-01",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_a39652ee3b79_%E4%B8%BB%E5%9B%BE-01.jpg",
+              "kind": "image",
+              "created_at": 1784787882959,
+              "registrations": {}
+            },
+            {
+              "id": "asset_e2dda4125a85",
+              "name": "O1CN01pe3oeR1mpt2r5eC5B_!!4611686018427384956-0-rate",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_15004d565e98_O1CN01pe3oeR1mpt2r5eC5B_%21%214611686018427384956-0-rate.jpg",
+              "kind": "image",
+              "created_at": 1784786715523,
+              "registrations": {}
+            },
+            {
+              "id": "asset_10066e12de30",
+              "name": "O1CN01fojgXK1HdI31okByT_!!4611686018427381100-0-rate",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_d69d6439904e_O1CN01fojgXK1HdI31okByT_%21%214611686018427381100-0-rate.jpg",
+              "kind": "image",
+              "created_at": 1784786715508,
+              "registrations": {}
+            },
+            {
+              "id": "asset_4b25f1c8e1d5",
+              "name": "Snipaste_2026-06-23_09-47-12",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_1e9ffdcc78dd_Snipaste_2026-06-23_09-47-12.jpg",
+              "kind": "image",
+              "created_at": 1784786705083,
+              "registrations": {}
+            },
+            {
+              "id": "asset_d297493599a2",
+              "name": "软管_白底",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_db8ce4724d0b_%E8%BD%AF%E7%AE%A1_%E7%99%BD%E5%BA%95.jpg",
+              "kind": "image",
+              "created_at": 1784786695352,
+              "registrations": {}
+            },
+            {
+              "id": "asset_56a4a1ffc7ef",
+              "name": "包装盒_白底",
+              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_e7b0de3c3527_%E5%8C%85%E8%A3%85%E7%9B%92_%E7%99%BD%E5%BA%95.jpg",
+              "kind": "image",
+              "created_at": 1784786695332,
+              "registrations": {}
+            }
+          ],
+          "dir": "产品_2"
+        },
+        {
+          "id": "characters",
+          "name": "角色",
+          "type": "image",
+          "items": [],
+          "dir": "角色_2"
+        },
+        {
+          "id": "scenes",
+          "name": "场景",
+          "type": "image",
+          "items": [],
+          "dir": "场景_2"
+        },
+        {
+          "id": "workflows",
+          "name": "工作流",
+          "type": "workflow",
+          "items": []
+        }
+      ]
+    }
+  ],
+  "categories": [
+    {
+      "id": "cat_97cd188fb21c",
+      "name": "产品",
+      "type": "image",
+      "items": [
+        {
+          "id": "asset_d8775100851c",
+          "name": "主图-06",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_d60fce802a34_%E4%B8%BB%E5%9B%BE-06.jpg",
+          "kind": "image",
+          "created_at": 1784871997368,
+          "registrations": {}
+        },
+        {
+          "id": "asset_ef2f30bf5a3a",
+          "name": "主图-05",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_839f50244b24_%E4%B8%BB%E5%9B%BE-05.jpg",
+          "kind": "image",
+          "created_at": 1784871997356,
+          "registrations": {}
+        },
+        {
+          "id": "asset_b18456670dbd",
+          "name": "主图-04",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_d68097aef5e7_%E4%B8%BB%E5%9B%BE-04.jpg",
+          "kind": "image",
+          "created_at": 1784871997343,
+          "registrations": {}
+        },
+        {
+          "id": "asset_72a215e0b2fd",
+          "name": "主图-03",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_aee42c2266bc_%E4%B8%BB%E5%9B%BE-03.jpg",
+          "kind": "image",
+          "created_at": 1784871997332,
+          "registrations": {}
+        },
+        {
+          "id": "asset_cb5491f17f71",
+          "name": "主图-01",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_8d359c362c1c_%E4%B8%BB%E5%9B%BE-01.png",
+          "kind": "image",
+          "created_at": 1784871997319,
+          "registrations": {}
+        },
+        {
+          "id": "asset_1ab6ade5cb72",
+          "name": "主图-04",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_e0f1cfea7ef7_%E4%B8%BB%E5%9B%BE-04.jpg",
+          "kind": "image",
+          "created_at": 1784790825636,
+          "registrations": {}
+        },
+        {
+          "id": "asset_68e7c01aefb1",
+          "name": "主图-03",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_caef05bd8e2b_%E4%B8%BB%E5%9B%BE-03.jpg",
+          "kind": "image",
+          "created_at": 1784790820812,
+          "registrations": {}
+        },
+        {
+          "id": "asset_a356c0d993a9",
+          "name": "主图-01",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_a39652ee3b79_%E4%B8%BB%E5%9B%BE-01.jpg",
+          "kind": "image",
+          "created_at": 1784787882959,
+          "registrations": {}
+        },
+        {
+          "id": "asset_e2dda4125a85",
+          "name": "O1CN01pe3oeR1mpt2r5eC5B_!!4611686018427384956-0-rate",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_15004d565e98_O1CN01pe3oeR1mpt2r5eC5B_%21%214611686018427384956-0-rate.jpg",
+          "kind": "image",
+          "created_at": 1784786715523,
+          "registrations": {}
+        },
+        {
+          "id": "asset_10066e12de30",
+          "name": "O1CN01fojgXK1HdI31okByT_!!4611686018427381100-0-rate",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_d69d6439904e_O1CN01fojgXK1HdI31okByT_%21%214611686018427381100-0-rate.jpg",
+          "kind": "image",
+          "created_at": 1784786715508,
+          "registrations": {}
+        },
+        {
+          "id": "asset_4b25f1c8e1d5",
+          "name": "Snipaste_2026-06-23_09-47-12",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_1e9ffdcc78dd_Snipaste_2026-06-23_09-47-12.jpg",
+          "kind": "image",
+          "created_at": 1784786705083,
+          "registrations": {}
+        },
+        {
+          "id": "asset_d297493599a2",
+          "name": "软管_白底",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_db8ce4724d0b_%E8%BD%AF%E7%AE%A1_%E7%99%BD%E5%BA%95.jpg",
+          "kind": "image",
+          "created_at": 1784786695352,
+          "registrations": {}
+        },
+        {
+          "id": "asset_56a4a1ffc7ef",
+          "name": "包装盒_白底",
+          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_e7b0de3c3527_%E5%8C%85%E8%A3%85%E7%9B%92_%E7%99%BD%E5%BA%95.jpg",
+          "kind": "image",
+          "created_at": 1784786695332,
+          "registrations": {}
+        }
+      ],
+      "dir": "产品_2"
+    },
+    {
+      "id": "characters",
+      "name": "角色",
+      "type": "image",
+      "items": [],
+      "dir": "角色_2"
+    },
+    {
+      "id": "scenes",
+      "name": "场景",
+      "type": "image",
+      "items": [],
+      "dir": "场景_2"
+    },
+    {
+      "id": "workflows",
+      "name": "工作流",
+      "type": "workflow",
+      "items": []
+    }
+  ],
+  "updated_at": 1784871997379
+}

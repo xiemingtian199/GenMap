@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>产品机会统一无限画布｜当前进度</title>
+<style>
+:root{--bg:#f7f9fc;--card:#fff;--text:#162033;--muted:#667085;--line:#e4eaf2;--blue:#2563eb;--green:#16a34a;--amber:#d97706;--red:#dc2626}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Microsoft YaHei",system-ui,sans-serif}.wrap{max-width:900px;margin:36px auto;padding:0 20px}.head{margin-bottom:20px}.head h1{margin:0;font-size:26px}.head p{margin:6px 0 0;color:var(--muted)}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:16px}.metric,.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:0 8px 24px rgba(16,24,40,.04)}.metric strong{display:block;font-size:24px;margin:3px 0}.metric span{color:var(--muted);font-size:12px}.card{margin-top:12px}.card h2{font-size:16px;margin:0 0 10px}.bar-row{display:grid;grid-template-columns:130px 1fr 42px;gap:10px;align-items:center;margin:10px 0}.track{height:9px;border-radius:999px;background:#e8edf5;overflow:hidden}.fill{height:100%;border-radius:inherit}.blue{background:var(--blue)}.green{background:var(--green)}.amber{background:var(--amber)}ul{margin:0;padding-left:20px}li{margin:6px 0}.tag{display:inline-block;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700}.done{background:#dcfce7;color:#166534}.verify{background:#dbeafe;color:#1d4ed8}.wait{background:#fef3c7;color:#92400e}.risk{background:#fee2e2;color:#991b1b}.note{color:var(--muted);font-size:12px;margin-top:9px}@media(max-width:680px){.grid{grid-template-columns:1fr}.bar-row{grid-template-columns:94px 1fr 36px}.wrap{margin:20px auto}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="head">
+    <h1>产品机会统一无限画布｜当前进度</h1>
+    <p>更新于 2026-07-23。进度按“代码完成、自动验证、当前本机服务实际生效”分别统计。</p>
+  </header>
+
+  <section class="grid">
+    <article class="metric"><span>代码实现</span><strong>12 项</strong><span>本轮确认的核心改进已写入代码</span></article>
+    <article class="metric"><span>自动验证</span><strong>77 / 77</strong><span>Python 回归与脚本语法检查通过</span></article>
+    <article class="metric"><span>待现场验证</span><strong>4 项</strong><span>需刷新页面或重启本机服务后确认</span></article>
+  </section>
+
+  <section class="card">
+    <h2>总体进度</h2>
+    <div class="bar-row"><span>功能实现</span><div class="track"><div class="fill green" style="width:88%"></div></div><b>88%</b></div>
+    <div class="bar-row"><span>自动验证</span><div class="track"><div class="fill blue" style="width:100%"></div></div><b>100%</b></div>
+    <div class="bar-row"><span>实机验收</span><div class="track"><div class="fill amber" style="width:55%"></div></div><b>55%</b></div>
+  </section>
+
+  <section class="card">
+    <h2><span class="tag done">已完成</span> 已落地的主要功能</h2>
+    <ul>
+      <li>素材卡、节点卡、组合卡的画布关系；节点运行/完成状态外框与输出素材自动连线。</li>
+      <li>素材或组合卡拖线虚线预览，松开后与右键一致地选择系统节点、自由定义节点或用户预制节点。</li>
+      <li>节点模板支持手动编辑保存；系统节点编辑后另存为用户预制节点；夜间模式编辑弹窗已提升对比度。</li>
+      <li>API 生图保留原画布节点，默认“自动 / 一张”；图片素材自动带参考图，文字/结果素材按视觉字段提取提示词。</li>
+      <li>素材库分组可通过拖拽把手排序并保存；表格导入规则改为仅保留表格素材卡。</li>
+      <li>空白处框选多张素材/节点卡，并为 Delete/Backspace 增加捕获阶段删除逻辑。</li>
+      <li>画布打开不再推进内容版本；无冲突远端更新支持自动合并与重试。</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2><span class="tag verify">已验证</span> 已完成的验证</h2>
+    <ul>
+      <li>完整自动回归：77 项测试全部通过。</li>
+      <li>含内嵌图片的 XLSX 导入回归：测试环境中只返回一张 spreadsheet 素材卡，不生成 image 素材卡。</li>
+      <li>canvas.js、asset-manager.js、opportunity-workflow.js 语法检查通过；页面实际加载的静态脚本已包含框选与夜间主题规则。</li>
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2><span class="tag wait">待验证</span> 仍需实际页面确认的 4 项</h2>
+    <ul>
+      <li>刷新页面后，框选多个卡片并按 Delete/Backspace 的真实删除体验。</li>
+      <li>夜间模式下“节点管理 → 编辑并另存为”的视觉对比度与可读性。</li>
+      <li>重启本机服务后，实际导入含内嵌图片的 Excel/XLSM 仅生成表格素材卡。</li>
+      <li>当前画布上的节点重复手动运行、API 生图参考图与提示词自动带入的端到端结果。</li>
+    </ul>
+    <p class="note"><span class="tag risk">当前阻塞</span> 表格导入属于后端逻辑；代码和测试已完成，但运行中的本机服务尚未重启，因此尚不能把该项标记为“当前服务已生效”。</p>
+  </section>
+
+  <section class="card">
+    <h2><span class="tag risk">未完成 / 待处理</span></h2>
+    <ul>
+      <li>明确未开发的新需求：0 项。</li>
+      <li>待服务生效与人工验收：4 项（见上节）。</li>
+      <li>已由旧版本错误导入到画布中的图片素材不会自动删除；如需清理，应在确认范围后单独处理，避免误删用户原有素材。</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>
