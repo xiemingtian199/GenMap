@@ -16023,6 +16023,54 @@ async def create_asset_library_category(payload: AssetLibraryCategoryRequest):
     save_asset_library(lib)
     return {"library": lib, "category": category}
 
+@app.post("/api/asset-library/categories/reorder")
+async def reorder_asset_library_categories(payload: AssetLibraryCategoryOrderRequest):
+    """Persist a full category order or one complete category-type order."""
+    lib = load_asset_library()
+    library = find_asset_library(lib, payload.library_id)
+    if not library:
+        raise HTTPException(status_code=404, detail="资产库不存在")
+
+    category_ids = [str(item or "").strip() for item in (payload.category_ids or [])]
+    if not category_ids:
+        raise HTTPException(status_code=400, detail="请提供分组排序")
+    if len(category_ids) != len(set(category_ids)):
+        raise HTTPException(status_code=400, detail="分组排序中包含重复项")
+
+    categories = list(library.get("categories") or [])
+    categories_by_id = {str(item.get("id") or ""): item for item in categories if isinstance(item, dict)}
+    unknown_ids = [item for item in category_ids if item not in categories_by_id]
+    if unknown_ids:
+        raise HTTPException(status_code=400, detail="分组排序中包含不存在的分组")
+
+    ordered_categories = [categories_by_id[item] for item in category_ids]
+    all_category_ids = [str(item.get("id") or "") for item in categories]
+    if set(category_ids) == set(all_category_ids):
+        # The canvas manager sends every category, including its workflow group.
+        library["categories"] = ordered_categories
+    else:
+        # The standalone asset manager only sends image groups. Keep every other
+        # category type at its current slot while applying that subset's order.
+        category_types = {str(item.get("type") or "image").lower() for item in ordered_categories}
+        if len(category_types) != 1:
+            raise HTTPException(status_code=400, detail="一次只能调整同一类分组的顺序")
+        category_type = next(iter(category_types))
+        reorderable_ids = [
+            str(item.get("id") or "")
+            for item in categories
+            if str(item.get("type") or "image").lower() == category_type
+        ]
+        if set(category_ids) != set(reorderable_ids):
+            raise HTTPException(status_code=400, detail="分组排序不完整，请刷新后重试")
+
+        ordered_iter = iter(ordered_categories)
+        library["categories"] = [
+            next(ordered_iter) if str(item.get("type") or "image").lower() == category_type else item
+            for item in categories
+        ]
+    save_asset_library(lib)
+    return {"library": lib}
+
 @app.patch("/api/asset-library/categories/{category_id}")
 async def rename_asset_library_category(category_id: str, payload: AssetLibraryRenameRequest):
     lib = load_asset_library()

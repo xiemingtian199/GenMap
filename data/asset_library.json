@@ -68,14 +68,6 @@
               "registrations": {}
             },
             {
-              "id": "asset_a356c0d993a9",
-              "name": "主图-01",
-              "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_a39652ee3b79_%E4%B8%BB%E5%9B%BE-01.jpg",
-              "kind": "image",
-              "created_at": 1784787882959,
-              "registrations": {}
-            },
-            {
               "id": "asset_e2dda4125a85",
               "name": "O1CN01pe3oeR1mpt2r5eC5B_!!4611686018427384956-0-rate",
               "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_15004d565e98_O1CN01pe3oeR1mpt2r5eC5B_%21%214611686018427384956-0-rate.jpg",
@@ -119,18 +111,18 @@
           "dir": "产品_2"
         },
         {
-          "id": "characters",
-          "name": "角色",
-          "type": "image",
-          "items": [],
-          "dir": "角色_2"
-        },
-        {
           "id": "scenes",
           "name": "场景",
           "type": "image",
           "items": [],
           "dir": "场景_2"
+        },
+        {
+          "id": "characters",
+          "name": "角色",
+          "type": "image",
+          "items": [],
+          "dir": "角色_2"
         },
         {
           "id": "workflows",
@@ -204,14 +196,6 @@
           "registrations": {}
         },
         {
-          "id": "asset_a356c0d993a9",
-          "name": "主图-01",
-          "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_a39652ee3b79_%E4%B8%BB%E5%9B%BE-01.jpg",
-          "kind": "image",
-          "created_at": 1784787882959,
-          "registrations": {}
-        },
-        {
           "id": "asset_e2dda4125a85",
           "name": "O1CN01pe3oeR1mpt2r5eC5B_!!4611686018427384956-0-rate",
           "url": "/assets/library/%E4%BA%A7%E5%93%81_2/lib_15004d565e98_O1CN01pe3oeR1mpt2r5eC5B_%21%214611686018427384956-0-rate.jpg",
@@ -255,18 +239,18 @@
       "dir": "产品_2"
     },
     {
-      "id": "characters",
-      "name": "角色",
-      "type": "image",
-      "items": [],
-      "dir": "角色_2"
-    },
-    {
       "id": "scenes",
       "name": "场景",
       "type": "image",
       "items": [],
       "dir": "场景_2"
+    },
+    {
+      "id": "characters",
+      "name": "角色",
+      "type": "image",
+      "items": [],
+      "dir": "角色_2"
     },
     {
       "id": "workflows",
@@ -275,5 +259,5 @@
       "items": []
     }
   ],
-  "updated_at": 1784871997379
+  "updated_at": 1785136299462
 }
