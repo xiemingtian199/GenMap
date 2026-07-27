@@ -107,6 +107,32 @@ class _RejectingAsyncClient(_FakeAsyncClient):
         )
 
 
+class _ConnectThenSuccessAsyncClient(_FakeAsyncClient):
+    posts = []
+    failures_remaining = 2
+
+    async def post(self, url, *, headers=None, json=None):
+        self.__class__.posts.append(
+            {"url": url, "headers": headers, "json": json}
+        )
+        if self.__class__.failures_remaining:
+            self.__class__.failures_remaining -= 1
+            raise main.httpx.ConnectError("TLS connection closed before request")
+        return _FakeHTTPResponse()
+
+class _ReadTimeoutAsyncClient(_FakeAsyncClient):
+    posts = []
+    inits = []
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.__class__.inits.append(kwargs)
+
+    async def post(self, url, *, headers=None, json=None):
+        self.__class__.posts.append({"url": url, "headers": headers, "json": json})
+        raise main.httpx.ReadTimeout("upstream stalled before reply")
+
+
 class SaimaJSONOutputTests(unittest.TestCase):
     def _app(self, root, llm):
         app = FastAPI()
@@ -303,6 +329,8 @@ class SaimaJSONOutputTests(unittest.TestCase):
             {"type": "json_object"},
         )
         self.assertNotIn("response_format", _FakeAsyncClient.posts[1]["json"])
+        self.assertIs(_FakeAsyncClient.posts[0]["json"].get("stream"), False)
+        self.assertIs(_FakeAsyncClient.posts[1]["json"].get("stream"), False)
 
 
     def test_canvas_llm_does_not_retry_without_response_format_when_upstream_rejects_it(self):
@@ -344,5 +372,111 @@ class SaimaJSONOutputTests(unittest.TestCase):
         )
 
 
+    def test_canvas_llm_retries_connection_stage_tls_failures_up_to_three_attempts(self):
+        async def exercise():
+            return await main.canvas_llm(
+                main.CanvasLLMRequest(
+                    message="retry connection failure",
+                    provider="fake-openai",
+                    model="fake-model",
+                )
+            )
+
+        async def no_delay(*_args, **_kwargs):
+            return None
+
+        _ConnectThenSuccessAsyncClient.posts = []
+        _ConnectThenSuccessAsyncClient.failures_remaining = 2
+        fake_provider = {
+            "id": "fake-openai",
+            "name": "Fake OpenAI",
+            "protocol": "openai",
+        }
+        with (
+            mock.patch.object(main, "get_api_provider", return_value=fake_provider),
+            mock.patch.object(main, "is_codex_provider", return_value=False),
+            mock.patch.object(main, "is_gemini_cli_provider", return_value=False),
+            mock.patch.object(
+                main,
+                "resolve_chat_provider",
+                return_value=("https://fake.invalid/v1", {"Authorization": "Bearer fake"}, "fake-model"),
+            ),
+            mock.patch.object(main, "effective_protocol", return_value="openai"),
+            mock.patch.object(main.httpx, "AsyncClient", _ConnectThenSuccessAsyncClient),
+            mock.patch.object(main.asyncio, "sleep", no_delay),
+        ):
+            result = asyncio.run(exercise())
+
+        self.assertEqual(result["text"], "{}")
+        self.assertEqual(len(_ConnectThenSuccessAsyncClient.posts), 3)
+
+    def test_canvas_llm_read_timeout_returns_a_single_clear_failure(self):
+        async def exercise():
+            return await main.canvas_llm(
+                main.CanvasLLMRequest(
+                    message="comment table analysis",
+                    provider="fake-openai",
+                    model="fake-model",
+                )
+            )
+
+        _ReadTimeoutAsyncClient.posts = []
+        _ReadTimeoutAsyncClient.inits = []
+        fake_provider = {"id": "fake-openai", "name": "Fake OpenAI", "protocol": "openai"}
+        with (
+            mock.patch.object(main, "get_api_provider", return_value=fake_provider),
+            mock.patch.object(main, "is_codex_provider", return_value=False),
+            mock.patch.object(main, "is_gemini_cli_provider", return_value=False),
+            mock.patch.object(
+                main,
+                "resolve_chat_provider",
+                return_value=("https://fake.invalid/v1", {"Authorization": "Bearer fake"}, "fake-model"),
+            ),
+            mock.patch.object(main, "effective_protocol", return_value="openai"),
+            mock.patch.object(main.httpx, "AsyncClient", _ReadTimeoutAsyncClient),
+        ):
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(exercise())
+
+        self.assertEqual(caught.exception.status_code, 504)
+        self.assertEqual(len(_ReadTimeoutAsyncClient.posts), 1)
+        self.assertEqual(_ReadTimeoutAsyncClient.inits[0]["timeout"], main.CANVAS_LLM_REQUEST_TIMEOUT)
+
+    def test_canvas_llm_remote_protocol_failure_is_not_retried(self):
+        class RemoteProtocolClient(_FakeAsyncClient):
+            posts = []
+
+            async def post(self, url, *, headers=None, json=None):
+                self.__class__.posts.append({"url": url, "headers": headers, "json": json})
+                raise main.httpx.RemoteProtocolError("server disconnected before headers")
+
+        async def exercise():
+            return await main.canvas_llm(
+                main.CanvasLLMRequest(
+                    message="comment table analysis",
+                    provider="fake-openai",
+                    model="fake-model",
+                )
+            )
+
+        fake_provider = {"id": "fake-openai", "name": "Fake OpenAI", "protocol": "openai"}
+        with (
+            mock.patch.object(main, "get_api_provider", return_value=fake_provider),
+            mock.patch.object(main, "is_codex_provider", return_value=False),
+            mock.patch.object(main, "is_gemini_cli_provider", return_value=False),
+            mock.patch.object(
+                main,
+                "resolve_chat_provider",
+                return_value=("https://fake.invalid/v1", {"Authorization": "Bearer fake"}, "fake-model"),
+            ),
+            mock.patch.object(main, "effective_protocol", return_value="openai"),
+            mock.patch.object(main.httpx, "AsyncClient", RemoteProtocolClient),
+        ):
+            with self.assertRaises(HTTPException) as caught:
+                asyncio.run(exercise())
+
+        self.assertEqual(caught.exception.status_code, 502)
+        self.assertEqual(len(RemoteProtocolClient.posts), 1)
+        self.assertIs(RemoteProtocolClient.posts[0]["json"].get("stream"), False)
 if __name__ == "__main__":
     unittest.main()

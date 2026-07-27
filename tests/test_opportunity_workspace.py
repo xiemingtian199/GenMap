@@ -81,6 +81,30 @@ class OpportunitySystemTemplateTests(unittest.TestCase):
             ["平台与商品信息", "产品实拍或商品图"],
         )
         self.assertIn("6–10", detail_page["output_requirements"])
+    def test_review_analysis_template_requires_comment_table_and_wordcloud_report(self):
+        library = opportunity_workspace.default_template_library()
+        review = library["node_templates"]["review-analysis"]
+
+        self.assertTrue(review["immutable"])
+        self.assertEqual(review["category"], "分析")
+        self.assertEqual(review["input_requirements"][0]["name"], "产品评论表格")
+        self.assertEqual(review["input_requirements"][0]["allowed_types"], ["file"])
+        self.assertTrue(review["input_requirements"][0]["required"])
+        self.assertIn("有效评论", review["prompt"])
+        self.assertIn('"wordcloud"', review["output_requirements"])
+        self.assertIn("差评分布", review["output_requirements"])
+        self.assertEqual(
+            review["output_fields"],
+            ["data_quality", "review_statistics", "negative_review_distribution", "keyword_frequency", "keyword_wordcloud", "people_needs_scenarios", "opportunities", "gaps"],
+        )
+
+        workspace_root = Path(__file__).resolve().parents[1]
+        canvas_source = (workspace_root / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
+        canvas_css = (workspace_root / "static" / "css" / "canvas.css").read_text(encoding="utf-8")
+        self.assertIn("'wordcloud'", canvas_source)
+        self.assertIn("opportunity-chart-wordcloud", canvas_source)
+        self.assertIn("opportunity-chart-wordcloud", canvas_css)
+
 
 if __name__ == "__main__":
     unittest.main()

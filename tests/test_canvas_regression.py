@@ -164,6 +164,37 @@ class CanvasWorkflowRegressionTests(unittest.TestCase):
         self.assertEqual(self.client.get("/static/canvas.html").status_code, 200)
         self.assertEqual(self.client.get("/static/smart-canvas.html").status_code, 200)
 
+    def test_creation_preserves_selected_group_and_workflow_type(self):
+        project_response = self.client.post("/api/projects", json={"name": "策略分组"})
+        self.assertEqual(project_response.status_code, 200, project_response.text)
+        project_id = project_response.json()["project"]["id"]
+
+        smart = self._create(title="智能分析", kind="smart", project=project_id)
+        opportunity = self._create(
+            title="产品机会研究",
+            kind="classic",
+            workflow="product-opportunity-v1",
+            project=project_id,
+        )
+
+        self.assertEqual(smart["project"], project_id)
+        self.assertEqual(smart["kind"], "smart")
+        self.assertEqual(opportunity["project"], project_id)
+        self.assertEqual(opportunity["kind"], "classic")
+        self.assertEqual(opportunity["settings"]["workflow"], "product-opportunity-v1")
+
+
+class CanvasCreateFlowStaticTests(unittest.TestCase):
+    def test_create_form_collects_name_group_and_type_before_creating(self):
+        source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas-list.js").read_text(encoding="utf-8")
+        self.assertIn("所属分组", source)
+        self.assertIn("画布类型", source)
+        self.assertIn("'product-opportunity'", source)
+        self.assertIn("if(!name)", source)
+        self.assertIn("newSaimaCanvasBtn?.addEventListener('click', () => openCreateCard(boardCenterWorld(), 'product-opportunity'));", source)
+        self.assertNotIn("createSaimaCanvasOnBoard", source)
+
+
 
 if __name__ == "__main__":
     unittest.main()

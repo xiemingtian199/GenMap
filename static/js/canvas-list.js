@@ -475,125 +475,141 @@ function openCanvas(c){
 }
 
 /* ===== Card create flow ===== */
+const CANVAS_CREATE_TYPES = {
+    classic: {
+        kind: 'classic', workflow: '', icon: '🧩',
+        label: () => L('普通画布','Classic'),
+        hint: () => L('用于自由整理素材、节点和连线。','A freeform board for materials, nodes, and connections.')
+    },
+    smart: {
+        kind: 'smart', workflow: '', icon: 'sparkles',
+        label: () => L('智能画布','Smart'),
+        hint: () => L('使用智能画布编辑器和生成工具。','Uses the smart canvas editor and generation tools.')
+    },
+    'product-opportunity': {
+        kind: 'classic', workflow: 'product-opportunity-v1', icon: 'trophy',
+        label: () => L('产品机会','Opportunity'),
+        hint: () => L('用于素材、策略、节点模板与输出素材的工作流。','A workflow board for materials, strategy, templates, and outputs.')
+    }
+};
+
 let createCardEl = null;
-let createKind = 'classic';
+let createCanvasType = 'classic';
+
 function closeCreateCard(){ createCardEl?.remove(); createCardEl = null; }
-function openCreateCard(worldPt){
+function canvasCreateSpec(type){ return CANVAS_CREATE_TYPES[type] || CANVAS_CREATE_TYPES.classic; }
+function createGroupOptions(selectedProjectId){
+    const rows = projects.length ? projects : [{ id: 'default', name: L('默认项目','Default') }];
+    return rows.map(project => `<option value="${escapeAttr(project.id)}"${project.id === selectedProjectId ? ' selected' : ''}>${escapeHtml(project.name || L('未命名分组','Untitled group'))}</option>`).join('');
+}
+
+function openCreateCard(worldPt, initialType = 'classic'){
     closeCreateCard();
     closeCardMenu();
-    createKind = 'classic';
+    createCanvasType = CANVAS_CREATE_TYPES[initialType] ? initialType : 'classic';
     const el = document.createElement('div');
     el.className = 'ws-create-card';
     el.style.left = worldPt.x + 'px';
     el.style.top = worldPt.y + 'px';
     el.innerHTML = `
         <div class="ws-create-title">${L('新建画布','New canvas')}</div>
-        <input class="ws-create-input" type="text" maxlength="80" placeholder="${L('画布名称（可留空）','Canvas name (optional)')}">
-        <div class="ws-create-toggle">
-            <button class="ws-create-toggle-btn active" type="button" data-kind="classic">${L('普通画布','Classic')}</button>
-            <button class="ws-create-toggle-btn" type="button" data-kind="smart">${L('智能画布','Smart')}</button>
+        <label class="ws-create-field">
+            <span class="ws-create-label">${L('画布名称','Canvas name')} <b aria-hidden="true">*</b></span>
+            <input class="ws-create-input" type="text" maxlength="80" placeholder="${L('例如：8 月口腔护理竞品研究','Example: August oral-care competitor research')}" autocomplete="off">
+        </label>
+        <label class="ws-create-field">
+            <span class="ws-create-label">${L('所属分组','Group')}</span>
+            <select class="ws-create-select">${createGroupOptions(currentProjectId)}</select>
+        </label>
+        <div class="ws-create-field">
+            <span class="ws-create-label">${L('画布类型','Canvas type')}</span>
+            <div class="ws-create-toggle">
+                ${Object.entries(CANVAS_CREATE_TYPES).map(([type, spec]) => `<button class="ws-create-toggle-btn${type === createCanvasType ? ' active' : ''}" type="button" data-type="${type}">${spec.label()}</button>`).join('')}
+            </div>
+            <small class="ws-create-type-hint"></small>
         </div>
         <div class="ws-create-actions">
-            <button class="ws-create-confirm" type="button">${L('创建','Create')}</button>
+            <button class="ws-create-confirm" type="button">${L('创建画布','Create canvas')}</button>
             <button class="ws-create-cancel" type="button">${L('取消','Cancel')}</button>
         </div>`;
     boardWorld.appendChild(el);
     createCardEl = el;
-    el.addEventListener('mousedown', e => e.stopPropagation());
+    el.addEventListener('mousedown', event => event.stopPropagation());
     const input = el.querySelector('.ws-create-input');
-    input.focus();
-    el.querySelectorAll('.ws-create-toggle-btn').forEach(btn => {
-        btn.onclick = () => {
-            createKind = btn.dataset.kind;
-            el.querySelectorAll('.ws-create-toggle-btn').forEach(b => b.classList.toggle('active', b === btn));
-        };
-    });
-    const confirm = () => createCanvasOnBoard(input.value.trim(), createKind, worldPt);
-    el.querySelector('.ws-create-confirm').onclick = confirm;
-    el.querySelector('.ws-create-cancel').onclick = closeCreateCard;
-    input.onkeydown = e => {
-        e.stopPropagation();
-        if(e.key === 'Enter'){ e.preventDefault(); confirm(); }
-        if(e.key === 'Escape'){ e.preventDefault(); closeCreateCard(); }
+    const groupSelect = el.querySelector('.ws-create-select');
+    const hint = el.querySelector('.ws-create-type-hint');
+    const confirmButton = el.querySelector('.ws-create-confirm');
+    const updateType = () => {
+        const spec = canvasCreateSpec(createCanvasType);
+        el.querySelectorAll('.ws-create-toggle-btn').forEach(button => button.classList.toggle('active', button.dataset.type === createCanvasType));
+        hint.textContent = spec.hint();
     };
+    el.querySelectorAll('.ws-create-toggle-btn').forEach(button => {
+        button.onclick = () => { createCanvasType = button.dataset.type; updateType(); };
+    });
+    const confirm = () => createCanvasOnBoard({
+        title: input.value.trim(),
+        type: createCanvasType,
+        project: groupSelect.value,
+        worldPt,
+        confirmButton,
+        input
+    });
+    confirmButton.onclick = confirm;
+    el.querySelector('.ws-create-cancel').onclick = closeCreateCard;
+    input.onkeydown = event => {
+        event.stopPropagation();
+        if(event.key === 'Enter'){ event.preventDefault(); confirm(); }
+        if(event.key === 'Escape'){ event.preventDefault(); closeCreateCard(); }
+    };
+    updateType();
+    input.focus();
 }
 
-async function createCanvasOnBoard(title, kind, worldPt){
-    const isSmart = kind === 'smart';
-    const base = isSmart ? L('智能画布','Smart canvas') : L('画布','Canvas');
-    const name = title || `${base} ${new Date().toLocaleTimeString(langIsEn() ? 'en-US' : 'zh-CN', { hour: '2-digit', minute: '2-digit' })}`;
-    closeCreateCard();
+async function createCanvasOnBoard({ title, type, project, worldPt, confirmButton, input }){
+    const name = String(title || '').trim();
+    if(!name){
+        setStatus(L('请填写画布名称','Enter a canvas name'));
+        input?.focus();
+        return;
+    }
+    const spec = canvasCreateSpec(type);
+    const projectId = projects.some(item => item.id === project) ? project : currentProjectId;
+    const targetProject = projects.find(item => item.id === projectId);
+    if(confirmButton){ confirmButton.disabled = true; confirmButton.textContent = L('创建中…','Creating…'); }
     try {
         const res = await fetch('/api/canvases', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 title: name,
-                icon: isSmart ? 'sparkles' : '🧩',
-                kind: isSmart ? 'smart' : 'classic',
-                project: currentProjectId,
+                icon: spec.icon,
+                kind: spec.kind,
+                workflow: spec.workflow,
+                project: projectId,
                 board_x: Math.round(worldPt.x),
                 board_y: Math.round(worldPt.y)
             })
         });
         if(!res.ok) throw new Error('create canvas failed');
         const data = await res.json();
-        const nc = data.canvas;
-        if(nc){
-            if(nc.project == null) nc.project = currentProjectId;
-            if(nc.board_x == null) nc.board_x = Math.round(worldPt.x);
-            if(nc.board_y == null) nc.board_y = Math.round(worldPt.y);
-            canvases.push(nc);
-            renderBoard();
-            renderProjects();
-        }
-    } catch(e){ console.error(e); setStatus(L('创建失败','Create failed')); }
-}
-
-/* ===== Saima workflow canvas creation ===== */
-let creatingSaimaCanvas = false;
-async function createSaimaCanvasOnBoard(worldPt){
-    if(creatingSaimaCanvas) return;
-    creatingSaimaCanvas = true;
-    closeCreateCard();
-    const button = newSaimaCanvasBtn;
-    button?.setAttribute('aria-busy', 'true');
-    if(button) button.disabled = true;
-    setStatus(L('正在创建产品机会画布...','Creating product opportunity canvas...'));
-    const name = `${L('产品机会画布','Product opportunity canvas')} ${new Date().toLocaleTimeString(langIsEn() ? 'en-US' : 'zh-CN', { hour: '2-digit', minute: '2-digit' })}`;
-    try {
-        const res = await fetch('/api/canvases', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                title: name,
-                icon: 'trophy',
-                kind: 'classic',
-                workflow: 'product-opportunity-v1',
-                project: currentProjectId,
-                board_x: Math.round(worldPt.x),
-                board_y: Math.round(worldPt.y)
-            })
-        });
-        if(!res.ok) throw new Error('create Saima canvas failed');
-        const data = await res.json();
-        const nc = data.canvas || (data.id ? data : null);
-        if(!nc?.id) throw new Error('create Saima canvas returned no canvas');
-        if(nc.project == null) nc.project = currentProjectId;
-        if(nc.kind == null) nc.kind = 'classic';
-        if(nc.board_x == null) nc.board_x = Math.round(worldPt.x);
-        if(nc.board_y == null) nc.board_y = Math.round(worldPt.y);
-        openCanvas(nc);
-    } catch(e){
-        console.error(e);
-        setStatus(L('产品机会画布创建失败','Failed to create product opportunity canvas'));
-    } finally {
-        creatingSaimaCanvas = false;
-        button?.removeAttribute('aria-busy');
-        if(button) button.disabled = false;
+        const canvas = data.canvas;
+        if(!canvas?.id) throw new Error('create canvas returned no canvas');
+        canvas.project = canvas.project || projectId;
+        canvas.kind = canvas.kind || spec.kind;
+        canvas.board_x = canvas.board_x ?? Math.round(worldPt.x);
+        canvas.board_y = canvas.board_y ?? Math.round(worldPt.y);
+        canvases.push(canvas);
+        closeCreateCard();
+        renderBoard();
+        renderProjects();
+        setStatus(`${L('画布已创建','Canvas created')} · ${targetProject?.name || L('默认项目','Default')}`);
+    } catch(error){
+        console.error(error);
+        setStatus(L('创建失败','Create failed'));
+        if(confirmButton){ confirmButton.disabled = false; confirmButton.textContent = L('创建画布','Create canvas'); }
     }
 }
-
 /* ===== Card context menu (rename / delete / move) ===== */
 function closeCardMenu(){ document.querySelector('.ws-card-pop')?.remove(); }
 function openCardMenu(canvasId, anchorBtn){
@@ -1046,7 +1062,7 @@ board.addEventListener('dblclick', e => {
 });
 
 newCanvasBtn.addEventListener('click', () => openCreateCard(boardCenterWorld()));
-newSaimaCanvasBtn?.addEventListener('click', () => createSaimaCanvasOnBoard(boardCenterWorld()));
+newSaimaCanvasBtn?.addEventListener('click', () => openCreateCard(boardCenterWorld(), 'product-opportunity'));
 emptyCreateCanvasBtn?.addEventListener('mousedown', e => e.stopPropagation());
 emptyCreateCanvasBtn?.addEventListener('click', e => {
     e.stopPropagation();

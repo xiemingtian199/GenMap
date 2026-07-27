@@ -625,6 +625,8 @@ IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gpt-image-2")
 SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", "You are a helpful assistant.")
 MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "30"))
 AI_REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "1800"))
+# Canvas processor calls have a bounded wait so an unavailable upstream cannot leave a card running indefinitely.
+CANVAS_LLM_REQUEST_TIMEOUT = float(os.getenv("CANVAS_LLM_REQUEST_TIMEOUT", "240"))
 # This profile is provider-neutral: it describes the required analysis artifact,
 # not a particular model, API schema, duration limit, or Seedance deployment.
 SEEDANCE_VIDEO_BREAKDOWN_SYSTEM_PROMPT = """你是一名视频拆解导演与分镜分析师。请只基于收到的视频、按时间顺序抽取的关键帧、音频或字幕信息（如有）进行分析；不可把推测写成事实。
@@ -3384,6 +3386,53 @@ def load_canvas(canvas_id):
         raise HTTPException(status_code=404, detail="画布已在回收站")
     return canvas
 
+OPPORTUNITY_PROCESSOR_RECOVERY_GRACE_SECONDS = max(300, int(CANVAS_LLM_REQUEST_TIMEOUT) + 60)
+
+def recover_stale_opportunity_processor_runs(canvas, now=None):
+    """Release persisted processor cards whose browser request has disappeared.
+
+    A live canvas-LLM request is bounded to CANVAS_LLM_REQUEST_TIMEOUT.  After
+    the extra grace period, a saved `running` state cannot represent an active
+    local request and must be made manually retryable again.
+    """
+    if not isinstance(canvas, dict):
+        return False
+    settings = canvas.get("settings") or {}
+    if str(settings.get("workflow") or "") != "product-opportunity-v1":
+        return False
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=datetime.timezone.utc)
+    changed = False
+    for node in canvas.get("nodes") or []:
+        if not isinstance(node, dict) or str(node.get("status") or "") != "running":
+            continue
+        data = node.get("data") or {}
+        if str(data.get("opportunityKind") or "") != "processor":
+            continue
+        raw_started = str(data.get("lastRunStartedAt") or "").strip()
+        try:
+            started = datetime.datetime.fromisoformat(raw_started.replace("Z", "+00:00"))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=datetime.timezone.utc)
+        except (TypeError, ValueError):
+            started = None
+        if started is not None and (current - started).total_seconds() < OPPORTUNITY_PROCESSOR_RECOVERY_GRACE_SECONDS:
+            continue
+        node["status"] = "failed"
+        node["data"] = {
+            **data,
+            "lastRunError": "\\u4e0a\\u4e00\\u6b21\\u8fd0\\u884c\\u5df2\\u8d85\\u8fc7\\u672c\\u5730\\u8bf7\\u6c42\\u4e0a\\u9650\\uff0c\\u672a\\u6536\\u5230\\u53ef\\u4fdd\\u5b58\\u7684\\u7ed3\\u679c\\u3002\\u7cfb\\u7edf\\u5df2\\u505c\\u6b62\\u7b49\\u5f85\\uff0c\\u4e14\\u4e0d\\u4f1a\\u81ea\\u52a8\\u91cd\\u8bd5\\uff1b\\u8bf7\\u7a0d\\u540e\\u624b\\u52a8\\u91cd\\u65b0\\u8fd0\\u884c\\u3002",
+            "lastRunFinishedAt": current.isoformat().replace("+00:00", "Z"),
+        }
+        changed = True
+    return changed
+
+def load_canvas_with_processor_recovery(canvas_id):
+    canvas = load_canvas(canvas_id)
+    if recover_stale_opportunity_processor_runs(canvas):
+        save_canvas(canvas)
+    return canvas
 def load_canvas_any(canvas_id):
     path = canvas_path(canvas_id)
     if not os.path.exists(path):
@@ -7714,9 +7763,12 @@ def image_references(refs):
 
 TEXT_ATTACHMENT_EXTS = {".txt", ".md", ".markdown", ".json", ".csv", ".log", ".py", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".xml", ".yaml", ".yml"}
 EXCEL_MAX_SHEETS = 8
-EXCEL_MAX_ROWS_PER_SHEET = 80
+# Keep a complete normal market-table sheet in one canvas analysis request. Large workbooks
+# remain bounded by the per-file context limit below and retain a visible truncation notice.
+EXCEL_MAX_ROWS_PER_SHEET = 1000
 EXCEL_MAX_COLS_PER_ROW = 30
 MAX_ATTACHMENT_TEXT_CHARS = 12000
+CANVAS_LLM_SPREADSHEET_CONTEXT_CHARS = 80000
 
 def _xml_local_name(tag):
     return str(tag or "").rsplit("}", 1)[-1]
@@ -7801,12 +7853,14 @@ def _xlsx_cell_text(cell, shared_strings):
     return value
 
 def read_xlsx_attachment(path, limit=MAX_ATTACHMENT_TEXT_CHARS):
-    parts = []
-    used = 0
+    limit = max(0, int(limit or 0))
+    truncation_notice = "\n（Excel 内容较长，已截断；请提高表格分析上下文上限或拆分文件后重试）"
+    workbook_header = f"Excel 工作簿：{os.path.basename(path)}"
+    parts = [workbook_header]
+    used = len(workbook_header)
     with zipfile.ZipFile(path) as archive:
         shared = _xlsx_shared_strings(archive)
         sheets = _xlsx_sheet_paths(archive)
-        parts.append(f"Excel 工作簿：{os.path.basename(path)}")
         for sheet_index, (sheet_name, sheet_path) in enumerate(sheets[:EXCEL_MAX_SHEETS], start=1):
             try:
                 root = ET.fromstring(archive.read(sheet_path))
@@ -7836,14 +7890,17 @@ def read_xlsx_attachment(path, limit=MAX_ATTACHMENT_TEXT_CHARS):
             else:
                 section = f"\n工作表 {sheet_index}：{sheet_name}\n（未读取到非空单元格）"
             if used + len(section) > limit:
-                remain = max(0, limit - used)
+                # Reserve space for the notice so a caller and the model never mistake a
+                # partial sheet for complete data.
+                remain = max(0, limit - used - len(truncation_notice))
                 if remain:
                     parts.append(section[:remain])
-                parts.append("\n（Excel 内容较长，已截断）")
-                break
+                result = "\n".join(parts).strip() + truncation_notice
+                return result[:limit]
             parts.append(section)
             used += len(section)
     return "\n".join(parts).strip()[:limit]
+
 def read_text_attachment(path, limit=MAX_ATTACHMENT_TEXT_CHARS):
     ext = os.path.splitext(path or "")[1].lower()
     if not path or not os.path.isfile(path):
@@ -7890,17 +7947,173 @@ def attachment_text_blocks(refs, limit_each=MAX_ATTACHMENT_TEXT_CHARS):
         blocks.append(f"附件：{name}\n{text}")
     return blocks
 
-def canvas_llm_attachment_context(refs, *, max_files=4, per_file_limit=6000, total_limit=24000):
+CANVAS_LLM_REVIEW_CONTEXT_CHARS = 36000
+_REVIEW_CONTEXT_ROW_RE = re.compile(r"^\u7b2c\s*(\d+)\s*\u884c\uff1a(.*)$")
+_REVIEW_CONTEXT_CELL_RE = re.compile(r"([A-Z]{1,4})\d+=(.*?)(?=(?:\s*\|\s*[A-Z]{1,4}\d+=)|$)")
+
+
+def _review_context_cells(row_text):
+    cells = {}
+    for match in _REVIEW_CONTEXT_CELL_RE.finditer(str(row_text or "")):
+        column = str(match.group(1) or "").strip()
+        value = re.sub(r"\s+", " ", str(match.group(2) or "")).strip()
+        if column:
+            cells[column] = value
+    return cells
+
+
+def _review_context_ranges(numbers):
+    values = sorted({int(number) for number in numbers if str(number).isdigit()})
+    if not values:
+        return ""
+    spans = []
+    start = previous = values[0]
+    for value in values[1:]:
+        if value == previous + 1:
+            previous = value
+            continue
+        spans.append(str(start) if start == previous else f"{start}-{previous}")
+        start = previous = value
+    spans.append(str(start) if start == previous else f"{start}-{previous}")
+    return ",".join(spans)
+
+
+def compact_review_analysis_attachment_block(block, max_chars=CANVAS_LLM_REVIEW_CONTEXT_CHARS):
+    """Compact a parsed review workbook without changing the original file or counts.
+
+    Repeated review text is grouped with exact counts and source-row ranges.  This
+    retains review evidence while avoiding hundreds of copies of platform-default
+    praise in a single upstream text request.
+    """
+    raw = str(block or "")
+    if not raw:
+        return raw, False
+    row_items = []
+    prelude = []
+    for line in raw.splitlines():
+        match = _REVIEW_CONTEXT_ROW_RE.match(line.strip())
+        if not match:
+            if line.strip():
+                prelude.append(line.strip())
+            continue
+        row_items.append((int(match.group(1)), _review_context_cells(match.group(2))))
+    if len(row_items) < 2:
+        return raw, False
+
+    header_row, headers = row_items[0]
+    if not headers:
+        return raw, False
+    lower_headers = {column: str(value).strip().lower() for column, value in headers.items()}
+    text_hints = ("\u521d\u8bc4", "\u8ffd\u8bc4", "\u8bc4\u8bba", "\u8bc4\u8bed", "\u5fc3\u5f97", "\u611f\u53d7", "\u5185\u5bb9")
+    text_columns = [column for column, value in lower_headers.items() if any(hint in value for hint in text_hints) and "\u65f6\u95f4" not in value and "\u65e5\u671f" not in value]
+    if not text_columns:
+        return raw, False
+    followup_columns = [column for column in text_columns if "\u8ffd\u8bc4" in lower_headers.get(column, "")]
+    date_columns = [column for column, value in lower_headers.items() if "\u65f6\u95f4" in value or "\u65e5\u671f" in value]
+    sku_columns = [column for column, value in lower_headers.items() if "sku" in value or "\u5546\u54c1" in value or "\u6b3e\u5f0f" in value]
+    useful_columns = [column for column, value in lower_headers.items() if "\u6709\u7528" in value or "\u70b9\u8d5e" in value]
+
+    records = []
+    sku_counts = {}
+    dates = []
+    useful_total = 0
+    useful_seen = False
+    for row_number, cells in row_items[1:]:
+        initial_parts = []
+        followup_parts = []
+        for column in text_columns:
+            value = str(cells.get(column) or "").strip()
+            if not value or value == "[]":
+                continue
+            part = f"{headers.get(column, column)}={value}"
+            (followup_parts if column in followup_columns else initial_parts).append(part)
+        initial = "\uff1b".join(initial_parts)
+        followup = "\uff1b".join(followup_parts)
+        sku = " / ".join(str(cells.get(column) or "").strip() for column in sku_columns if str(cells.get(column) or "").strip())
+        if sku:
+            sku_counts[sku] = sku_counts.get(sku, 0) + 1
+        for column in date_columns:
+            value = str(cells.get(column) or "").strip()
+            if value:
+                dates.append(value)
+                break
+        for column in useful_columns:
+            value = str(cells.get(column) or "").strip()
+            try:
+                useful_total += int(float(value))
+                useful_seen = True
+            except (TypeError, ValueError):
+                pass
+        if initial or followup:
+            records.append({"row": row_number, "initial": initial, "followup": followup, "sku": sku})
+
+    if not records:
+        return raw, False
+    groups = {}
+    for record in records:
+        key = (record["initial"], record["followup"])
+        group = groups.setdefault(key, {"initial": record["initial"], "followup": record["followup"], "rows": [], "skus": {}})
+        group["rows"].append(record["row"])
+        if record["sku"]:
+            group["skus"][record["sku"]] = group["skus"].get(record["sku"], 0) + 1
+
+    prelude_text = "\n".join(prelude[:3])
+    field_text = " | ".join(f"{column}={headers[column]}" for column in headers)
+    date_range = f"{min(dates)} ~ {max(dates)}" if dates else "\u672a\u63d0\u4f9b"
+    top_skus = sorted(sku_counts.items(), key=lambda item: (-item[1], item[0]))[:12]
+    sku_summary = "\uff1b".join(f"{name}({count})" for name, count in top_skus) or "\u672a\u63d0\u4f9b"
+    lines = [
+        prelude_text,
+        "\u3010\u8bc4\u8bba\u8868\u683c\u7d27\u51d1\u4e0a\u4e0b\u6587\u3011\u539f\u59cb\u6587\u4ef6\u4fdd\u6301\u4e0d\u53d8\uff1b\u91cd\u590d\u8bc4\u8bba\u4ec5\u5728\u672c\u6b21\u6a21\u578b\u8bf7\u6c42\u4e2d\u6309\u51fa\u73b0\u6b21\u6570\u4e0e\u884c\u53f7\u5408\u5e76\u3002",
+        f"\u5b57\u6bb5\uff1a{field_text}",
+        f"\u6570\u636e\u53e3\u5f84\uff1a\u8868\u5934\u7b2c {header_row} \u884c\uff1b\u6570\u636e\u884c={len(row_items)-1}\uff1b\u542b\u521d\u8bc4/\u8ffd\u8bc4\u7684\u6709\u6548\u8bb0\u5f55={len(records)}\uff1b\u8bc4\u8bba\u6587\u672c\u805a\u5408\u7ec4={len(groups)}\uff1b\u65f6\u95f4\u8986\u76d6={date_range}\uff1b\u6709\u7528\u6570\u5408\u8ba1={useful_total if useful_seen else '\u672a\u63d0\u4f9b'}",
+        f"SKU \u8986\u76d6\uff08Top 12\uff09\uff1a{sku_summary}",
+        "\u8bc4\u8bba\u539f\u6587\u8bc1\u636e\uff08\u6bcf\u7ec4\u4fdd\u7559\u51fa\u73b0\u6b21\u6570\u3001\u884c\u53f7\u8303\u56f4\u4e0e\u5173\u8054 SKU\uff09\uff1a",
+    ]
+    used = len("\n".join(lines))
+    omitted_groups = 0
+    omitted_records = 0
+    for group in sorted(groups.values(), key=lambda item: (-len(item["rows"]), item["initial"], item["followup"])):
+        top_group_skus = sorted(group["skus"].items(), key=lambda item: (-item[1], item[0]))[:3]
+        sku_text = "\uff1b".join(f"{name}({count})" for name, count in top_group_skus) or "\u672a\u63d0\u4f9b"
+        entry = f"- \u6b21\u6570={len(group['rows'])}\uff1b\u884c={_review_context_ranges(group['rows'])}\uff1bSKU={sku_text}\uff1b\u521d\u8bc4={group['initial'] or '\u65e0'}\uff1b\u8ffd\u8bc4={group['followup'] or '\u65e0'}"
+        if used + len(entry) + 1 > max_chars:
+            omitted_groups += 1
+            omitted_records += len(group["rows"])
+            continue
+        lines.append(entry)
+        used += len(entry) + 1
+    if omitted_groups:
+        lines.append(f"\u6ce8\uff1a\u8fd8\u6709 {omitted_groups} \u4e2a\u957f\u5c3e\u8bc4\u8bba\u7ec4\uff08{omitted_records} \u6761\uff09\u672a\u5c55\u5f00\u539f\u6587\uff1b\u4e0a\u65b9\u603b\u884c\u6570\u3001\u6709\u6548\u8bb0\u5f55\u6570\u3001SKU \u4e0e\u65f6\u95f4\u7edf\u8ba1\u4ecd\u8986\u76d6\u5168\u90e8\u6570\u636e\u3002")
+    compacted = "\n".join(line for line in lines if line)
+    return (compacted, True) if len(compacted) < len(raw) else (raw, False)
+
+
+def compact_review_analysis_attachment_blocks(blocks):
+    compacted_blocks = []
+    changed = False
+    for block in blocks or []:
+        next_block, did_compact = compact_review_analysis_attachment_block(block)
+        compacted_blocks.append(next_block)
+        changed = changed or did_compact
+    return compacted_blocks, changed
+
+def canvas_llm_attachment_context(refs, *, max_files=4, per_file_limit=6000, total_limit=120000):
     """Read bounded text from local non-image canvas attachments for one LLM call."""
     blocks = []
     parsed_attachments = []
     remaining = max(0, int(total_limit))
+    spreadsheet_exts = {".xls", ".xlsx", ".xlsm", ".csv"}
     for ref in (refs or [])[:max_files]:
         if remaining <= 0 or not isinstance(ref, dict) or is_image_reference(ref):
             continue
         url = str(ref.get("url") or "").strip()
         path = output_file_from_url(url)
-        text = read_text_attachment(path, limit=min(int(per_file_limit), remaining)) if path else ""
+        suffix = os.path.splitext(path or str(ref.get("name") or ""))[1].lower()
+        requested_limit = int(per_file_limit)
+        if suffix in spreadsheet_exts:
+            requested_limit = max(requested_limit, CANVAS_LLM_SPREADSHEET_CONTEXT_CHARS)
+        text = read_text_attachment(path, limit=min(requested_limit, remaining)) if path else ""
         if not text:
             continue
         name = str(ref.get("name") or os.path.basename(path) or "未命名附件").strip()
@@ -7911,6 +8124,7 @@ def canvas_llm_attachment_context(refs, *, max_files=4, per_file_limit=6000, tot
         parsed_attachments.append({"url": url, "name": name})
         remaining -= len(block)
     return blocks, parsed_attachments
+
 def media_reference_to_url(value, max_image_size=None):
     if not isinstance(value, str) or not value:
         return ""
@@ -14861,6 +15075,9 @@ async def canvas_video(payload: CanvasVideoRequest):
 async def canvas_llm(payload: CanvasLLMRequest):
     attachment_blocks, parsed_attachments = canvas_llm_attachment_context(payload.attachments)
     attachment_context = {"parsed_attachments": parsed_attachments}
+    if payload.analysis_profile == 'review_analysis':
+        attachment_blocks, review_input_compacted = compact_review_analysis_attachment_blocks(attachment_blocks)
+        attachment_context['review_input_compacted'] = review_input_compacted
     if attachment_blocks:
         payload.message = (
             f"{payload.message}\n\n以下是本次连接素材卡的本机解析内容，请仅依据这些内容分析：\n\n"
@@ -14936,31 +15153,45 @@ async def canvas_llm(payload: CanvasLLMRequest):
         return content_parts, ok_images
 
     async def post_chat(client: httpx.AsyncClient, messages: List[Dict[str, Any]], *, json_mode: bool = False):
-        request_body = {"model": model, "messages": messages}
+        request_body = {"model": model, "messages": messages, "stream": False}
         if _is_apimart:
             request_body["stream"] = False  # APIMart 默认流式，强制关闭
         json_protocol = "openai" if payload.provider == "modelscope" else effective_protocol(_llm_provider, model)
         if json_mode and json_protocol == "openai":
             request_body["response_format"] = {"type": "json_object"}
         request_url = f"{chat_base}/chat/completions"
+        connect_errors = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
         try:
             response = await client.post(
                 request_url,
                 headers=chat_hdrs,
                 json=request_body,
             )
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-            # A connection-stage failure occurs before an HTTP response exists. Rebuild the
-            # client and retry once; do not retry ReadError/RemoteProtocolError because the
-            # upstream may already have accepted the request in those cases.
-            log_net_error(f"canvas LLM connect retry provider={payload.provider} model={model}", exc, request_url)
-            await asyncio.sleep(0.6)
-            async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT, **api_provider_httpx_options(_llm_provider)) as retry_client:
-                response = await retry_client.post(
+        except connect_errors as exc:
+            # TLS/connect failures have no HTTP response, so the upstream has not accepted
+            # the request. Rebuild the transport and retry twice with bounded backoff. Do not
+            # retry ReadError/RemoteProtocolError because an upstream request may be in flight.
+            last_exc = exc
+            response = None
+            for retry_index in range(1, 3):
+                log_net_error(
+                    f"canvas LLM connection retry {retry_index}/2 provider={payload.provider} model={model}",
+                    last_exc,
                     request_url,
-                    headers=chat_hdrs,
-                    json=request_body,
                 )
+                await asyncio.sleep(0.6 * retry_index)
+                try:
+                    async with httpx.AsyncClient(timeout=CANVAS_LLM_REQUEST_TIMEOUT, **api_provider_httpx_options(_llm_provider)) as retry_client:
+                        response = await retry_client.post(
+                            request_url,
+                            headers=chat_hdrs,
+                            json=request_body,
+                        )
+                    break
+                except connect_errors as retry_exc:
+                    last_exc = retry_exc
+            if response is None:
+                raise last_exc
         response.raise_for_status()
         if not response.content:
             raise HTTPException(status_code=502, detail="上游接口返回了空响应")
@@ -14968,7 +15199,7 @@ async def canvas_llm(payload: CanvasLLMRequest):
 
     raw = None
     try:
-        async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT, **api_provider_httpx_options(_llm_provider)) as client:
+        async with httpx.AsyncClient(timeout=CANVAS_LLM_REQUEST_TIMEOUT, **api_provider_httpx_options(_llm_provider)) as client:
             if long_image_batches:
                 batch_count = len(long_image_batches)
                 batch_summaries = []
@@ -15027,6 +15258,12 @@ async def canvas_llm(payload: CanvasLLMRequest):
         body = exc.response.text or ""
         friendly = friendly_chat_error_detail(body, model, _llm_provider)
         raise HTTPException(status_code=exc.response.status_code, detail=friendly or f"上游接口错误：{body}") from exc
+    except httpx.ReadTimeout as exc:
+        log_net_error(f"canvas LLM read timeout provider={payload.provider} model={model}", exc, f"{chat_base}/chat/completions")
+        raise HTTPException(status_code=504, detail="\u4e0a\u6e38\u6587\u672c\u6a21\u578b\u5728 4 \u5206\u949f\u5185\u672a\u8fd4\u56de\u3002\u7cfb\u7edf\u5df2\u505c\u6b62\u7b49\u5f85\u4e14\u6ca1\u6709\u81ea\u52a8\u91cd\u8bd5\uff0c\u907f\u514d\u91cd\u590d\u6d88\u8017\uff1b\u8bf7\u7a0d\u540e\u786e\u8ba4\u8f93\u5165\u540e\u624b\u52a8\u518d\u6b21\u8fd0\u884c\u3002") from exc
+    except httpx.RemoteProtocolError as exc:
+        log_net_error(f"canvas LLM upstream disconnected provider={payload.provider} model={model}", exc, f"{chat_base}/chat/completions")
+        raise HTTPException(status_code=502, detail="\u4e0a\u6e38\u5728\u672a\u8fd4\u56de HTTP \u54cd\u5e94\u524d\u4e3b\u52a8\u65ad\u5f00\u8fde\u63a5\u3002\u672c\u6b21\u8bf7\u6c42\u5df2\u6807\u8bb0\u4e3a\u5931\u8d25\uff0c\u7cfb\u7edf\u4e0d\u4f1a\u81ea\u52a8\u91cd\u8bd5\uff0c\u4ee5\u907f\u514d\u4e0a\u6e38\u53ef\u80fd\u5df2\u63a5\u6536\u8bf7\u6c42\u540e\u91cd\u590d\u6d88\u8017\u3002\u8bf7\u7a0d\u540e\u624b\u52a8\u91cd\u65b0\u8fd0\u884c\u3002") from exc
     except httpx.HTTPError as exc:
         log_net_error(f"canvas LLM 网络错误 provider={payload.provider} model={model}", exc, f"{chat_base}/chat/completions")
         detail = network_error_detail(exc)
@@ -15156,7 +15393,7 @@ async def create_canvas(payload: CanvasCreateRequest):
 
 @app.get("/api/canvases/{canvas_id}/meta")
 async def get_canvas_meta(canvas_id: str):
-    canvas = load_canvas(canvas_id)
+    canvas = load_canvas_with_processor_recovery(canvas_id)
     return {
         "id": canvas.get("id"),
         "updated_at": canvas.get("updated_at", 0),
@@ -15193,7 +15430,7 @@ async def update_canvas_meta(canvas_id: str, payload: CanvasMetaUpdate):
 
 @app.get("/api/canvases/{canvas_id}")
 async def get_canvas(canvas_id: str):
-    return {"canvas": load_canvas(canvas_id)}
+    return {"canvas": load_canvas_with_processor_recovery(canvas_id)}
 
 @app.post("/api/canvases/{canvas_id}/touch")
 async def touch_canvas(canvas_id: str):
