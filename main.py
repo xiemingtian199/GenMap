@@ -627,6 +627,11 @@ MAX_HISTORY_MESSAGES = int(os.getenv("MAX_HISTORY_MESSAGES", "30"))
 AI_REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "1800"))
 # Canvas processor calls have a bounded wait so an unavailable upstream cannot leave a card running indefinitely.
 CANVAS_LLM_REQUEST_TIMEOUT = float(os.getenv("CANVAS_LLM_REQUEST_TIMEOUT", "240"))
+# Long processor cards use one SSE request. Its read timeout may be longer than regular
+# chat because an analytical report or a visual-analysis response can take several minutes.
+CANVAS_LLM_STREAM_REQUEST_TIMEOUT = float(os.getenv("CANVAS_LLM_STREAM_REQUEST_TIMEOUT", "900"))
+# Safe only before a response exists: transient desktop proxy/TLS routes can require a fresh connection.
+CANVAS_LLM_CONNECT_RETRY_COUNT = max(0, int(os.getenv("CANVAS_LLM_CONNECT_RETRY_COUNT", "4")))
 # This profile is provider-neutral: it describes the required analysis artifact,
 # not a particular model, API schema, duration limit, or Seedance deployment.
 SEEDANCE_VIDEO_BREAKDOWN_SYSTEM_PROMPT = """你是一名视频拆解导演与分镜分析师。请只基于收到的视频、按时间顺序抽取的关键帧、音频或字幕信息（如有）进行分析；不可把推测写成事实。
@@ -3350,6 +3355,47 @@ def list_projects():
         out.append(rec)
     return out
 
+def product_opportunity_v12_default_canvas_content():
+    """Create the v1.2 standard product profile and category task cards.
+
+    Images are intentionally not pre-created.  The operator creates concrete
+    image tasks inside the corresponding category only when a quantity and
+    content requirement are known.
+    """
+    profile_id = "opp_product_profile"
+    profile_key = "product-profile-current"
+    profile = {
+        "id": profile_id, "type": "opportunity-card", "title": "商品档案（当前）",
+        "x": -320, "y": -160, "w": 430, "h": 0, "status": "draft", "revision": 0,
+        "data": {
+            "opportunityKind": "product_profile", "productProfileId": profile_key, "standard": True,
+            "basic": {"brand": "", "productName": "", "category": "", "internalCode": "", "platform": "天猫", "link": ""},
+            "specs": {"packageForm": "", "packageSpec": "", "material": "", "formula": "", "specialProcess": "", "color": "", "size": ""},
+            "customFields": [], "skus": [], "assetNodeIds": "", "suggestions": [], "extractionSourceIds": [], "confirmedFields": {},
+        },
+    }
+    categories = [
+        ("opp_product_task_main", "主图任务", "main", 170, -160),
+        ("opp_product_task_sku", "SKU 图任务", "sku", 620, -160),
+        ("opp_product_task_detail", "详情图任务", "detail", 1070, -160),
+    ]
+    nodes = [profile]
+    connections = []
+    for index, (node_id, title, category_type, x, y) in enumerate(categories, start=1):
+        nodes.append({
+            "id": node_id, "type": "opportunity-card", "title": title,
+            "x": x, "y": y, "w": 410, "h": 0, "status": "ready", "revision": 0,
+            "data": {
+                "opportunityKind": "task_group", "productProfileId": profile_key,
+                "categoryType": category_type, "linkId": "", "skuCodes": "", "mainCount": 0, "detailCount": 0,
+                "createdTaskIds": [], "v12Initialized": True, "generatedSkuCodes": [],
+            },
+        })
+        connections.append({
+            "id": f"opp_product_profile_edge_{index}", "from": profile_id, "to": node_id,
+            "channel": "opportunity", "relation": "product_profile", "label": "商品档案",
+        })
+    return nodes, connections
 def new_canvas(title="未命名画布", icon="layers", kind="classic", project=None, board_x=None, board_y=None):
     timestamp = now_ms()
     canvas_kind = normalize_canvas_kind(kind)
@@ -3386,7 +3432,10 @@ def load_canvas(canvas_id):
         raise HTTPException(status_code=404, detail="画布已在回收站")
     return canvas
 
-OPPORTUNITY_PROCESSOR_RECOVERY_GRACE_SECONDS = max(300, int(CANVAS_LLM_REQUEST_TIMEOUT) + 60)
+OPPORTUNITY_PROCESSOR_RECOVERY_GRACE_SECONDS = max(
+    16 * 60,
+    int(max(CANVAS_LLM_REQUEST_TIMEOUT, CANVAS_LLM_STREAM_REQUEST_TIMEOUT)) + 60,
+)
 
 def recover_stale_opportunity_processor_runs(canvas, now=None):
     """Release persisted processor cards whose browser request has disappeared.
@@ -3687,16 +3736,72 @@ def resolve_chat_provider(provider: str, model: str, ms_model: str):
     hdrs = api_headers(provider=api_provider, model=mdl)
     return base, hdrs, mdl
 
+def windows_system_http_proxy_url() -> str:
+    """Return a valid active WinINET HTTP proxy without inheriting shell-only proxies.
+
+    Desktop proxy tools such as 0dcloud publish their mixed port in the Windows
+    Internet Settings registry.  httpx does not consume this setting itself,
+    while generic environment variables may contain unrelated and stale Git
+    proxy values.  Only an enabled, parseable HTTP(S) proxy is returned.
+    """
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            proxy_value, _ = winreg.QueryValueEx(key, "ProxyServer")
+        if not bool(int(enabled)):
+            return ""
+    except (ImportError, OSError, TypeError, ValueError):
+        return ""
+
+    raw_proxy = str(proxy_value or "").strip()
+    if not raw_proxy:
+        return ""
+    by_scheme = {}
+    fallback = ""
+    for item in raw_proxy.split(";"):
+        item = item.strip()
+        if not item:
+            continue
+        key, separator, value = item.partition("=")
+        if separator and key.strip().lower() in {"http", "https"}:
+            by_scheme[key.strip().lower()] = value.strip()
+        elif not fallback:
+            fallback = item
+    candidate = by_scheme.get("https") or by_scheme.get("http") or fallback
+    if not candidate:
+        return ""
+    if "://" not in candidate:
+        candidate = f"http://{candidate}"
+    try:
+        parsed = urllib.parse.urlparse(candidate)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or not parsed.port:
+            return ""
+    except (TypeError, ValueError):
+        return ""
+    return candidate.rstrip("/")
+
+
 def api_provider_httpx_options(provider: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Choose whether a configured API provider inherits environment proxy settings."""
+    """Choose provider transport without accidentally inheriting stale shell proxies."""
     config = provider or {}
     configured = config.get("use_environment_proxy")
+    provider_id = str(config.get("id") or "").strip().lower()
+    if configured is None and provider_id == "custom-api":
+        system_proxy = windows_system_http_proxy_url()
+        if system_proxy:
+            # A custom API often resolves through a TUN/Fake-IP address.  Route it
+            # through the enabled desktop system proxy (for example 0dcloud's mixed
+            # port), while keeping unrelated HTTP(S)_PROXY shell values ignored.
+            return {"trust_env": False, "proxy": system_proxy}
     if configured is None:
-        use_environment_proxy = str(config.get("id") or "").strip().lower() != "custom-api"
+        use_environment_proxy = provider_id != "custom-api"
     else:
         use_environment_proxy = str(configured).strip().lower() in {"1", "true", "yes", "on"}
     return {"trust_env": use_environment_proxy}
-
 def log_net_error(context, exc, url=""):
     """把网络请求异常的完整链路（含底层 SSL/socket 原因）打到控制台，方便排查 VPN/代理问题。
     httpx 通常把真正的 SSL/连接错误包在 __cause__/__context__ 里，这里把整条链都打出来，
@@ -7765,7 +7870,7 @@ TEXT_ATTACHMENT_EXTS = {".txt", ".md", ".markdown", ".json", ".csv", ".log", ".p
 EXCEL_MAX_SHEETS = 8
 # Keep a complete normal market-table sheet in one canvas analysis request. Large workbooks
 # remain bounded by the per-file context limit below and retain a visible truncation notice.
-EXCEL_MAX_ROWS_PER_SHEET = 1000
+EXCEL_MAX_ROWS_PER_SHEET = 2500
 EXCEL_MAX_COLS_PER_ROW = 30
 MAX_ATTACHMENT_TEXT_CHARS = 12000
 CANVAS_LLM_SPREADSHEET_CONTEXT_CHARS = 80000
@@ -7867,9 +7972,13 @@ def read_xlsx_attachment(path, limit=MAX_ATTACHMENT_TEXT_CHARS):
             except Exception:
                 continue
             rows = []
+            sheet_row_limited = False
             for row in root.iter():
                 if _xml_local_name(row.tag) != "row":
                     continue
+                if len(rows) >= EXCEL_MAX_ROWS_PER_SHEET:
+                    sheet_row_limited = True
+                    break
                 cells = []
                 for cell in row:
                     if _xml_local_name(cell.tag) != "c":
@@ -7883,10 +7992,10 @@ def read_xlsx_attachment(path, limit=MAX_ATTACHMENT_TEXT_CHARS):
                 if cells:
                     row_ref = row.attrib.get("r") or str(len(rows) + 1)
                     rows.append(f"第 {row_ref} 行：" + " | ".join(cells))
-                if len(rows) >= EXCEL_MAX_ROWS_PER_SHEET:
-                    break
             if rows:
                 section = f"\n工作表 {sheet_index}：{sheet_name}\n" + "\n".join(rows)
+                if sheet_row_limited:
+                    section += f"\n（工作表超过 {EXCEL_MAX_ROWS_PER_SHEET} 行，已截断；请按日期、链接或工作表拆分后重试）"
             else:
                 section = f"\n工作表 {sheet_index}：{sheet_name}\n（未读取到非空单元格）"
             if used + len(section) > limit:
@@ -7906,7 +8015,7 @@ def read_text_attachment(path, limit=MAX_ATTACHMENT_TEXT_CHARS):
     if not path or not os.path.isfile(path):
         return ""
     try:
-        if ext == ".xlsx":
+        if ext in {".xlsx", ".xlsm"}:
             return read_xlsx_attachment(path, limit)
         if ext == ".xls":
             return "这是旧版 .xls 二进制 Excel 文件，当前内置解析器暂不支持直接读取内容。请另存为 .xlsx 后重新上传。"
@@ -7948,6 +8057,11 @@ def attachment_text_blocks(refs, limit_each=MAX_ATTACHMENT_TEXT_CHARS):
     return blocks
 
 CANVAS_LLM_REVIEW_CONTEXT_CHARS = 36000
+CANVAS_LLM_LINK_ANALYSIS_CONTEXT_CHARS = 64000
+# Raw source is parsed locally before it is compacted for the model. This keeps a normal
+# 2,000-row operational workbook complete without sending its full cell text upstream.
+CANVAS_LLM_LINK_ANALYSIS_SOURCE_CHARS = 1500000
+CANVAS_LLM_LINK_ANALYSIS_PROFILE_CHARS = 18000
 _REVIEW_CONTEXT_ROW_RE = re.compile(r"^\u7b2c\s*(\d+)\s*\u884c\uff1a(.*)$")
 _REVIEW_CONTEXT_CELL_RE = re.compile(r"([A-Z]{1,4})\d+=(.*?)(?=(?:\s*\|\s*[A-Z]{1,4}\d+=)|$)")
 
@@ -8098,22 +8212,371 @@ def compact_review_analysis_attachment_blocks(blocks):
         changed = changed or did_compact
     return compacted_blocks, changed
 
-def canvas_llm_attachment_context(refs, *, max_files=4, per_file_limit=6000, total_limit=120000):
-    """Read bounded text from local non-image canvas attachments for one LLM call."""
+def _link_analysis_selected_columns(headers):
+    """Choose one useful source column for each business metric family."""
+    normalized = {
+        column: re.sub(r"\s+", "", str(value or "")).lower()
+        for column, value in (headers or {}).items()
+    }
+    families = (
+        ("日期", ("日期", "时间", "周期")),
+        ("链接", ("商品id", "宝贝id", "链接", "sku", "商品编码", "商品编号")),
+        ("商品名称", ("商品名称", "商品标题", "宝贝名称", "商品名", "标题")),
+        ("曝光浏览", ("曝光", "展现", "浏览", "pv")),
+        ("点击", ("点击率", "ctr", "点击")),
+        ("访客", ("访客", "uv")),
+        ("订单成交", ("下单买家", "支付买家", "成交买家", "订单", "下单件数", "支付件数", "成交件数")),
+        ("转化", ("转化率", "转化")),
+        ("销售额", ("支付金额", "成交金额", "销售额", "下单金额")),
+        ("客单", ("客单价", "uv价值")),
+        ("退款退货", ("退款", "退货")),
+        ("加购收藏", ("加购", "收藏")),
+        ("停留跳出", ("停留", "跳出")),
+        ("推广花费", ("消耗", "花费", "推广金额", "广告费")),
+        ("推广效率", ("cpc", "roi", "roas", "投产")),
+    )
+    selected = []
+    used = set()
+    for _, hints in families:
+        for column, value in normalized.items():
+            if column in used or not value or not any(hint in value for hint in hints):
+                continue
+            selected.append(column)
+            used.add(column)
+            break
+    if len(selected) < 3:
+        for column in headers or {}:
+            if column not in used:
+                selected.append(column)
+                used.add(column)
+            if len(selected) >= min(16, len(headers or {})):
+                break
+    return selected
+
+
+def _link_analysis_compact_value(value, is_name=False):
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    limit = 46 if is_name else 80
+    return text[:limit - 1] + "…" if len(text) > limit else text
+
+
+def compact_link_performance_attachment_block(block, max_chars=CANVAS_LLM_LINK_ANALYSIS_CONTEXT_CHARS):
+    """Create a request-only compact TSV view for operational spreadsheets.
+
+    The uploaded workbook stays unchanged.  The compact view retains source row
+    numbers, every original header and the main business metrics, but removes
+    repeated Excel cell coordinates and non-analytic columns that slow the LLM.
+    """
+    raw = str(block or "")
+    if not raw:
+        return raw, False
+    prelude = []
+    sheets = []
+    current = None
+    for line in raw.splitlines():
+        stripped = line.strip()
+        match = _REVIEW_CONTEXT_ROW_RE.match(stripped)
+        if not match:
+            if stripped:
+                prelude.append(stripped)
+            continue
+        row_number = int(match.group(1))
+        cells = _review_context_cells(match.group(2))
+        if row_number == 1:
+            current = {"prelude": prelude[-3:], "rows": []}
+            sheets.append(current)
+        if current is not None:
+            current["rows"].append((row_number, cells))
+    usable = [sheet for sheet in sheets if len(sheet.get("rows") or []) >= 2 and sheet["rows"][0][1]]
+    if not usable:
+        return raw, False
+
+    lines = [
+        *prelude[:1],
+        "【链接与推广数据紧凑上下文】原始文件保持不变；以下仅压缩本次模型请求中的表格表达，保留可用字段、源行号和业务指标。",
+    ]
+    used = len("\n".join(lines))
+    omitted_rows = 0
+    total_rows = 0
+    for sheet_index, sheet in enumerate(usable, start=1):
+        header_row, headers = sheet["rows"][0]
+        source_rows = sheet["rows"][1:]
+        total_rows += len(source_rows)
+        selected_columns = _link_analysis_selected_columns(headers)
+        if not selected_columns:
+            continue
+        header_values = {column: str(headers.get(column) or column).strip() for column in selected_columns}
+        name_columns = {column for column, value in header_values.items() if "名称" in value or "标题" in value}
+        sheet_label = next((line for line in reversed(sheet.get("prelude") or []) if "工作表" in line), f"工作表 {sheet_index}")
+        all_fields = " | ".join(f"{column}={headers[column]}" for column in headers)
+        intro = [
+            f"{sheet_label}：表头第 {header_row} 行；数据行={len(source_rows)}；原始字段={all_fields}",
+            "紧凑字段（TSV）：源行\t" + "\t".join(header_values[column] for column in selected_columns),
+        ]
+        intro_text = "\n".join(intro)
+        if used + len(intro_text) + 1 > max_chars:
+            omitted_rows += len(source_rows)
+            continue
+        lines.extend(intro)
+        used += len(intro_text) + 1
+        for row_number, cells in source_rows:
+            entry = str(row_number) + "\t" + "\t".join(
+                _link_analysis_compact_value(cells.get(column), column in name_columns)
+                for column in selected_columns
+            )
+            if used + len(entry) + 1 > max_chars:
+                omitted_rows += 1
+                continue
+            lines.append(entry)
+            used += len(entry) + 1
+    if omitted_rows:
+        lines.append(
+            f"注意：紧凑上下文受 {max_chars} 字符上限限制，另有 {omitted_rows}/{total_rows} 行未逐行展开；"
+            "报告必须把该限制列入数据缺口，不得把未展开部分当作零值或全量结论。"
+        )
+    compacted = "\n".join(line for line in lines if line)
+    return (compacted, True) if len(compacted) < len(raw) else (raw, False)
+
+
+def compact_link_performance_attachment_blocks(blocks, max_chars=CANVAS_LLM_LINK_ANALYSIS_CONTEXT_CHARS):
+    compacted_blocks = []
+    changed = False
+    remaining = max(0, int(max_chars))
+    source_blocks = list(blocks or [])
+    for index, block in enumerate(source_blocks):
+        remaining_blocks = max(1, len(source_blocks) - index)
+        fair_limit = max(4000, remaining // remaining_blocks)
+        next_block, did_compact = compact_link_performance_attachment_block(block, max_chars=fair_limit)
+        current = next_block[:max(0, remaining)]
+        compacted_blocks.append(current)
+        remaining -= len(current)
+        changed = changed or did_compact
+        if remaining <= 0:
+            break
+    return compacted_blocks, changed
+
+def _link_analysis_sheets_from_block(block):
+    """Parse the local XLSX text representation into headers and source rows."""
+    sheets = []
+    prelude = []
+    current = None
+    source_truncated = "已截断" in str(block or "")
+    for line in str(block or "").splitlines():
+        stripped = line.strip()
+        match = _REVIEW_CONTEXT_ROW_RE.match(stripped)
+        if not match:
+            if stripped:
+                prelude.append(stripped)
+            continue
+        row_number = int(match.group(1))
+        cells = _review_context_cells(match.group(2))
+        if row_number == 1:
+            current = {"label": next((item for item in reversed(prelude[-3:]) if "工作表" in item), f"工作表 {len(sheets) + 1}"), "rows": []}
+            sheets.append(current)
+        if current is not None:
+            current["rows"].append((row_number, cells))
+    result = []
+    for sheet in sheets:
+        rows = sheet.get("rows") or []
+        if len(rows) < 2 or not rows[0][1]:
+            continue
+        header_row, headers = rows[0]
+        result.append({
+            "name": sheet.get("label") or "工作表",
+            "header_row": header_row,
+            "headers": headers,
+            "rows": rows[1:],
+            "source_truncated": source_truncated,
+        })
+    return result
+
+
+def _link_analysis_number(value):
+    text = str(value or "").strip().replace(",", "").replace("¥", "").replace("￥", "")
+    if not text or text in {"-", "--", "N/A", "未提供"}:
+        return None, False
+    is_percent = text.endswith("%")
+    if is_percent:
+        text = text[:-1].strip()
+    try:
+        return float(text), is_percent
+    except (TypeError, ValueError):
+        return None, is_percent
+
+
+def _link_analysis_rate_field(name):
+    value = str(name or "").lower()
+    return any(token in value for token in ("率", "ctr", "roi", "roas", "cpc", "投产"))
+
+
+def _link_analysis_group_values(rows, key_column, metric_column, metric_name, limit=15):
+    if not key_column or not metric_column:
+        return []
+    grouped = {}
+    for _, cells in rows:
+        key = _link_analysis_compact_value(cells.get(key_column), key_column == "C") or "未提供"
+        number, _ = _link_analysis_number(cells.get(metric_column))
+        if number is None:
+            continue
+        grouped.setdefault(key, []).append(number)
+    if not grouped:
+        return []
+    rate = _link_analysis_rate_field(metric_name)
+    result = [
+        {"key": key, "value": (sum(values) / len(values) if rate else sum(values)), "rows": len(values)}
+        for key, values in grouped.items()
+    ]
+    return sorted(result, key=lambda item: (-item["value"], item["key"]))[:limit]
+
+
+def link_performance_table_profiles(blocks):
+    """Create deterministic, full-row statistics before an LLM sees a table.
+
+    Profiles are attached to the analysis snapshot and are deliberately derived
+    locally.  The model receives only their compact representation plus a
+    bounded source-row view, so quantitative coverage does not depend on token
+    window length.
+    """
+    profiles = []
+    for block in blocks or []:
+        attachment_name = next((line.split("：", 1)[1].strip() for line in str(block).splitlines() if line.startswith("附件：")), "未命名附件")
+        for sheet in _link_analysis_sheets_from_block(block):
+            headers = sheet["headers"]
+            rows = sheet["rows"]
+            selected_columns = _link_analysis_selected_columns(headers)
+            field_names = {column: str(headers.get(column) or column).strip() for column in selected_columns}
+            numeric_fields = []
+            for column in selected_columns:
+                values = []
+                percent_seen = False
+                missing = 0
+                for _, cells in rows:
+                    number, is_percent = _link_analysis_number(cells.get(column))
+                    if number is None:
+                        missing += 1
+                        continue
+                    values.append(number)
+                    percent_seen = percent_seen or is_percent
+                if not values:
+                    continue
+                name = field_names[column]
+                rate = _link_analysis_rate_field(name) or percent_seen
+                numeric_fields.append({
+                    "field": name,
+                    "column": column,
+                    "valid_rows": len(values),
+                    "missing_rows": missing,
+                    "aggregation": "average" if rate else "sum",
+                    "value": (sum(values) / len(values) if rate else sum(values)),
+                    "average": sum(values) / len(values),
+                    "minimum": min(values),
+                    "maximum": max(values),
+                    "percent": percent_seen,
+                })
+            date_column = next((column for column in selected_columns if any(token in field_names[column] for token in ("日期", "时间", "周期"))), "")
+            entity_column = next((column for column in selected_columns if any(token in field_names[column].lower() for token in ("商品id", "宝贝id", "链接", "sku", "商品编码", "商品编号"))), "")
+            if not entity_column:
+                entity_column = next((column for column in selected_columns if any(token in field_names[column] for token in ("商品名称", "商品标题", "名称", "标题"))), "")
+            priority_names = ("支付金额", "成交金额", "销售额", "下单金额", "商品访客数", "访客", "曝光", "浏览")
+            primary_metric = next((field for preferred in priority_names for field in numeric_fields if preferred in field["field"]), numeric_fields[0] if numeric_fields else None)
+            metric_column = str(primary_metric.get("column") or "") if primary_metric else ""
+            metric_name = str(primary_metric.get("field") or "") if primary_metric else ""
+            date_values = [str(cells.get(date_column) or "").strip() for _, cells in rows if date_column and str(cells.get(date_column) or "").strip()]
+            entity_values = [str(cells.get(entity_column) or "").strip() for _, cells in rows if entity_column and str(cells.get(entity_column) or "").strip()]
+            profiles.append({
+                "attachment": attachment_name,
+                "sheet": sheet["name"],
+                "source_header_row": sheet["header_row"],
+                "rows_loaded": len(rows),
+                "rows_analyzed": len(rows),
+                "source_truncated": bool(sheet["source_truncated"]),
+                "fields": [str(headers[column]) for column in headers],
+                "selected_fields": [field_names[column] for column in selected_columns],
+                "date_range": [min(date_values), max(date_values)] if date_values else [],
+                "entity_key": field_names.get(entity_column, ""),
+                "duplicate_entity_rows": max(0, len(entity_values) - len(set(entity_values))) if entity_values else 0,
+                "numeric_fields": numeric_fields[:16],
+                "primary_metric": metric_name,
+                "by_date": _link_analysis_group_values(rows, date_column, metric_column, metric_name, limit=24),
+                "top_entities": _link_analysis_group_values(rows, entity_column, metric_column, metric_name, limit=15),
+            })
+    return profiles
+
+
+def _link_analysis_display_number(value, percent=False):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "未提供"
+    return f"{number:.2f}%" if percent else f"{number:,.2f}"
+
+
+def link_performance_profiles_text(profiles, max_chars=CANVAS_LLM_LINK_ANALYSIS_PROFILE_CHARS):
+    lines = ["【本地完整表格统计】以下数值由本机对已读取的全部数据行计算；正文结论、图表数值和数据缺口必须以此统计为准。"]
+    used = len(lines[0])
+    for profile in profiles or []:
+        date_range = " ~ ".join(profile.get("date_range") or []) or "未提供"
+        header = (
+            f"- {profile.get('attachment')}｜{profile.get('sheet')}：已完整统计 {profile.get('rows_analyzed', 0)} 行；"
+            f"日期范围={date_range}；实体键={profile.get('entity_key') or '未识别'}；"
+            f"重复实体行={profile.get('duplicate_entity_rows', 0)}；源数据{'存在截断' if profile.get('source_truncated') else '未截断'}。"
+        )
+        if used + len(header) + 1 > max_chars:
+            break
+        lines.append(header)
+        used += len(header) + 1
+        field_lines = []
+        for field in profile.get("numeric_fields") or []:
+            value = _link_analysis_display_number(field.get("value"), field.get("percent"))
+            average = _link_analysis_display_number(field.get("average"), field.get("percent"))
+            field_lines.append(f"  · {field.get('field')}：{field.get('aggregation')}={value}；均值={average}；有效={field.get('valid_rows')}；缺失={field.get('missing_rows')}")
+        for line in field_lines:
+            if used + len(line) + 1 > max_chars:
+                break
+            lines.append(line)
+            used += len(line) + 1
+        metric = profile.get("primary_metric") or "主指标"
+        if profile.get("by_date"):
+            trend = "；".join(f"{item['key']}={_link_analysis_display_number(item['value'])}" for item in profile["by_date"])
+            line = f"  · 按日期（{metric}）：{trend}"
+            if used + len(line) + 1 <= max_chars:
+                lines.append(line)
+                used += len(line) + 1
+        if profile.get("top_entities"):
+            top = "；".join(f"{item['key']}={_link_analysis_display_number(item['value'])}" for item in profile["top_entities"])
+            line = f"  · Top 实体（{metric}）：{top}"
+            if used + len(line) + 1 <= max_chars:
+                lines.append(line)
+                used += len(line) + 1
+    return "\n".join(lines)
+
+def canvas_llm_attachment_context(refs, *, max_files=None, per_file_limit=6000, total_limit=120000):
+
+
+    """Read local non-image canvas attachments with fair coverage across a material group.
+
+    Folder material groups can contain many files. Every usable attachment is
+    considered; the shared context budget gives each remaining file a fair
+    slice instead of silently retaining only the first few files.
+    """
     blocks = []
     parsed_attachments = []
     remaining = max(0, int(total_limit))
     spreadsheet_exts = {".xls", ".xlsx", ".xlsm", ".csv"}
-    for ref in (refs or [])[:max_files]:
-        if remaining <= 0 or not isinstance(ref, dict) or is_image_reference(ref):
-            continue
+    references = [ref for ref in (refs or []) if isinstance(ref, dict) and not is_image_reference(ref)]
+    if max_files is not None:
+        references = references[:max(0, int(max_files))]
+    for index, ref in enumerate(references):
+        if remaining <= 0:
+            break
         url = str(ref.get("url") or "").strip()
         path = output_file_from_url(url)
         suffix = os.path.splitext(path or str(ref.get("name") or ""))[1].lower()
-        requested_limit = int(per_file_limit)
-        if suffix in spreadsheet_exts:
-            requested_limit = max(requested_limit, CANVAS_LLM_SPREADSHEET_CONTEXT_CHARS)
-        text = read_text_attachment(path, limit=min(requested_limit, remaining)) if path else ""
+        remaining_files = max(1, len(references) - index)
+        fair_limit = max(240, remaining // remaining_files)
+        per_file_cap = CANVAS_LLM_SPREADSHEET_CONTEXT_CHARS if suffix in spreadsheet_exts else int(per_file_limit)
+        requested_limit = min(max(1, int(per_file_cap)), fair_limit, remaining)
+        text = read_text_attachment(path, limit=requested_limit) if path else ""
         if not text:
             continue
         name = str(ref.get("name") or os.path.basename(path) or "未命名附件").strip()
@@ -8124,7 +8587,6 @@ def canvas_llm_attachment_context(refs, *, max_files=4, per_file_limit=6000, tot
         parsed_attachments.append({"url": url, "name": name})
         remaining -= len(block)
     return blocks, parsed_attachments
-
 def media_reference_to_url(value, max_image_size=None):
     if not isinstance(value, str) or not value:
         return ""
@@ -8141,9 +8603,10 @@ CANVAS_LLM_LONG_IMAGE_MIN_HEIGHT = 4096
 CANVAS_LLM_LONG_IMAGE_TILE_HEIGHT = 1024
 CANVAS_LLM_LONG_IMAGE_TILE_OVERLAP = 80
 CANVAS_LLM_IMAGE_BATCH_SIZE = 8
+CANVAS_LLM_VISUAL_ANALYSIS_MAX_LONG_IMAGE_TILES = 5
 
 
-def canvas_llm_long_image_tiles(value: str) -> Tuple[List[str], Optional[Dict[str, Any]]]:
+def canvas_llm_long_image_tiles(value: str, max_tiles: Optional[int] = None) -> Tuple[List[str], Optional[Dict[str, Any]]]:
     """Return temporary, sequential image tiles for one local/data-url ultra-tall image.
 
     Remote URLs intentionally remain untouched: the server cannot safely assume it may
@@ -8188,6 +8651,15 @@ def canvas_llm_long_image_tiles(value: str) -> Tuple[List[str], Optional[Dict[st
     final_start = max(0, height - tile_height)
     if not starts or starts[-1] != final_start:
         starts.append(final_start)
+    all_starts = starts
+    if max_tiles is not None and len(all_starts) > 1:
+        try:
+            sample_count = max(1, int(max_tiles))
+        except (TypeError, ValueError):
+            sample_count = len(all_starts)
+        if sample_count < len(all_starts):
+            sample_indexes = sorted({round(index * (len(all_starts) - 1) / max(1, sample_count - 1)) for index in range(sample_count)})
+            starts = [all_starts[index] for index in sample_indexes]
 
     tiles: List[str] = []
     for start in starts:
@@ -8203,27 +8675,31 @@ def canvas_llm_long_image_tiles(value: str) -> Tuple[List[str], Optional[Dict[st
         "width": width,
         "height": height,
         "segments": len(tiles),
+        "total_segments": len(all_starts),
+        "sampled": len(tiles) < len(all_starts),
         "tile_height": tile_height,
         "overlap": overlap,
     }
 
 
-def canvas_llm_image_batches(image_refs: List[str]) -> Tuple[List[List[str]], Dict[str, Any]]:
-    """Expand ultra-tall local images into ordered batches of at most eight images."""
+def canvas_llm_image_batches(
+    image_refs: List[str], *, max_long_image_tiles: Optional[int] = None, force_batches: bool = False
+) -> Tuple[List[List[str]], Dict[str, Any]]:
+    """Expand ultra-tall local images and optionally batch a curated visual-analysis set."""
     entries: List[str] = []
     long_images: List[Dict[str, Any]] = []
     for index, value in enumerate(image_refs or [], start=1):
-        tiles, info = canvas_llm_long_image_tiles(value)
+        tiles, info = canvas_llm_long_image_tiles(value, max_tiles=max_long_image_tiles)
         if info:
             long_images.append({"input_index": index, **info})
             entries.extend(tiles)
         else:
             entries.append(value)
-    if not long_images:
+    if not long_images and not force_batches:
         return [], {"mode": "single_image", "long_images": [], "batches": 0}
     batches = [entries[i:i + CANVAS_LLM_IMAGE_BATCH_SIZE] for i in range(0, len(entries), CANVAS_LLM_IMAGE_BATCH_SIZE)]
     return batches, {
-        "mode": "long_image_segments",
+        "mode": "long_image_segments" if long_images else "image_batches",
         "long_images": long_images,
         "batches": len(batches),
         "images_sent": len(entries),
@@ -15073,16 +15549,34 @@ async def canvas_video(payload: CanvasVideoRequest):
 
 @app.post("/api/canvas-llm")
 async def canvas_llm(payload: CanvasLLMRequest):
-    attachment_blocks, parsed_attachments = canvas_llm_attachment_context(payload.attachments)
+    if payload.analysis_profile == 'link_performance_analysis':
+        attachment_blocks, parsed_attachments = canvas_llm_attachment_context(
+            payload.attachments,
+            per_file_limit=CANVAS_LLM_LINK_ANALYSIS_SOURCE_CHARS,
+            total_limit=CANVAS_LLM_LINK_ANALYSIS_SOURCE_CHARS,
+        )
+        link_table_profiles = link_performance_table_profiles(attachment_blocks)
+        link_profile_context = link_performance_profiles_text(link_table_profiles)
+        attachment_blocks, link_input_compacted = compact_link_performance_attachment_blocks(attachment_blocks)
+    else:
+        attachment_blocks, parsed_attachments = canvas_llm_attachment_context(payload.attachments)
+        link_input_compacted = False
+        link_table_profiles = []
+        link_profile_context = ""
     attachment_context = {"parsed_attachments": parsed_attachments}
     if payload.analysis_profile == 'review_analysis':
         attachment_blocks, review_input_compacted = compact_review_analysis_attachment_blocks(attachment_blocks)
         attachment_context['review_input_compacted'] = review_input_compacted
+    if payload.analysis_profile == 'link_performance_analysis':
+        attachment_context['link_performance_input_compacted'] = link_input_compacted
+        attachment_context['table_profiles'] = link_table_profiles
     if attachment_blocks:
         payload.message = (
             f"{payload.message}\n\n以下是本次连接素材卡的本机解析内容，请仅依据这些内容分析：\n\n"
             + "\n\n---\n\n".join(attachment_blocks)
         )
+    if link_profile_context:
+        payload.message = f"{payload.message}\n\n{link_profile_context}"
     system_prompt = canvas_llm_system_prompt(payload)
     payload.system_prompt = system_prompt
     _provider = get_api_provider(payload.provider)
@@ -15110,7 +15604,19 @@ async def canvas_llm(payload: CanvasLLMRequest):
 
     image_inputs = [img for img in (payload.images or []) if is_image_reference_value(img)]
     video_inputs = [video for video in (payload.videos or []) if is_video_reference_value(video)]
-    long_image_batches, image_analysis = canvas_llm_image_batches(image_inputs)
+    visual_analysis = payload.analysis_profile == "visual_analysis"
+    long_image_batches, image_analysis = canvas_llm_image_batches(
+        image_inputs,
+        max_long_image_tiles=CANVAS_LLM_VISUAL_ANALYSIS_MAX_LONG_IMAGE_TILES if visual_analysis else None,
+        force_batches=visual_analysis,
+    )
+    streamable_processor_request = (
+        payload.analysis_profile in {"link_performance_analysis", "review_analysis", "processor_text", "visual_analysis"}
+        and not _is_apimart
+        and not video_inputs
+        # 视觉分析允许图片输入；其他通用处理节点仍只在纯文本时启用，以免改变既有图片节点行为。
+        and (payload.analysis_profile == "visual_analysis" or not image_inputs)
+    )
 
     # Convert video inputs once. A long image can require several image batches, but the
     # same video frames must not be extracted repeatedly for each upstream request.
@@ -15161,6 +15667,122 @@ async def canvas_llm(payload: CanvasLLMRequest):
             request_body["response_format"] = {"type": "json_object"}
         request_url = f"{chat_base}/chat/completions"
         connect_errors = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+        # 经营数据分析的报告通常较长。部分 OpenAI 兼容中转会在非流式请求
+        # 等待约 90 秒后主动断开，即使模型仍在生成。这里保持一次请求，改为
+        # 收取 SSE；首个事件会尽早建立响应，后续事件持续保持连接。任何流式
+        # 传输异常仍然原样失败，绝不在可能已提交请求后自动重试，避免重复扣费。
+        use_stream = streamable_processor_request and not json_mode
+        if use_stream:
+            stream_body = dict(request_body)
+            stream_body["stream"] = True
+            stream_response_started = False
+
+            async def consume_stream(stream_client: httpx.AsyncClient):
+                nonlocal stream_response_started
+                async with stream_client.stream(
+                    "POST",
+                    request_url,
+                    headers=chat_hdrs,
+                    json=stream_body,
+                ) as stream_response:
+                    stream_response_started = True
+                    if stream_response.status_code >= 400:
+                        body = (await stream_response.aread()).decode("utf-8", errors="replace")
+                        raise httpx.HTTPStatusError(
+                            "上游接口返回错误状态",
+                            request=stream_response.request,
+                            response=httpx.Response(
+                                stream_response.status_code,
+                                headers=stream_response.headers,
+                                content=body.encode("utf-8"),
+                                request=stream_response.request,
+                            ),
+                        )
+                    content_type = (stream_response.headers.get("content-type") or "").lower()
+                    if "text/event-stream" not in content_type:
+                        # 兼容少数忽略 stream 参数、但已经同步返回完整 JSON 的中转；
+                        # 已有一个 HTTP 响应，不能再额外补发一次请求。
+                        body = await stream_response.aread()
+                        if not body:
+                            raise HTTPException(status_code=502, detail="上游接口返回了空响应")
+                        try:
+                            return json.loads(body.decode("utf-8", errors="replace"))
+                        except ValueError as exc:
+                            raise HTTPException(status_code=502, detail="上游接口返回了无法解析的非流式响应") from exc
+
+                    text_parts: List[str] = []
+                    usage = None
+                    finish_reason = ""
+                    received_event = False
+                    async for line in stream_response.aiter_lines():
+                        line = str(line or "").strip()
+                        if not line or line.startswith(":"):
+                            continue
+                        if line.startswith("data:"):
+                            line = line[5:].strip()
+                        if not line or line == "[DONE]":
+                            if line == "[DONE]":
+                                break
+                            continue
+                        try:
+                            event = unwrap_apimart_response(json.loads(line))
+                        except ValueError:
+                            continue
+                        if not isinstance(event, dict):
+                            continue
+                        received_event = True
+                        if event.get("usage"):
+                            usage = event.get("usage")
+                        if event.get("error"):
+                            detail = event.get("error")
+                            if isinstance(detail, dict):
+                                detail = detail.get("message") or json.dumps(detail, ensure_ascii=False)
+                            raise HTTPException(status_code=502, detail=f"上游流式接口错误：{detail}")
+                        delta = text_delta_from_chat_chunk(event)
+                        if delta:
+                            text_parts.append(delta)
+                        choices = event.get("choices") or []
+                        if choices and isinstance(choices[0], dict) and choices[0].get("finish_reason"):
+                            finish_reason = str(choices[0].get("finish_reason"))
+                    if not received_event:
+                        raise HTTPException(status_code=502, detail="上游流式接口未返回有效事件")
+                    return {
+                        "choices": [{
+                            "message": {"role": "assistant", "content": "".join(text_parts)},
+                            "finish_reason": finish_reason,
+                        }],
+                        "usage": usage,
+                    }
+            try:
+                return await consume_stream(client)
+            except connect_errors as exc:
+                # A Connect* failure before a response is received is a TLS/transport
+                # handshake failure: the upstream has not accepted the request yet.
+                # Reopen the connection twice; never retry after response headers or a
+                # stream event so a chargeable request cannot be duplicated.
+                if stream_response_started:
+                    raise
+                last_exc = exc
+                for retry_index in range(1, CANVAS_LLM_CONNECT_RETRY_COUNT + 1):
+                    log_net_error(
+                        f"canvas LLM stream connection retry {retry_index}/{CANVAS_LLM_CONNECT_RETRY_COUNT} provider={payload.provider} model={model}",
+                        last_exc,
+                        request_url,
+                    )
+                    await asyncio.sleep(0.6 * retry_index)
+                    stream_response_started = False
+                    try:
+                        async with httpx.AsyncClient(
+                            timeout=CANVAS_LLM_STREAM_REQUEST_TIMEOUT,
+                            **api_provider_httpx_options(_llm_provider),
+                        ) as retry_client:
+                            return await consume_stream(retry_client)
+                    except connect_errors as retry_exc:
+                        if stream_response_started:
+                            raise
+                        last_exc = retry_exc
+                raise last_exc
         try:
             response = await client.post(
                 request_url,
@@ -15169,13 +15791,13 @@ async def canvas_llm(payload: CanvasLLMRequest):
             )
         except connect_errors as exc:
             # TLS/connect failures have no HTTP response, so the upstream has not accepted
-            # the request. Rebuild the transport and retry twice with bounded backoff. Do not
+            # the request. Rebuild the transport with bounded retries and backoff. Do not
             # retry ReadError/RemoteProtocolError because an upstream request may be in flight.
             last_exc = exc
             response = None
-            for retry_index in range(1, 3):
+            for retry_index in range(1, CANVAS_LLM_CONNECT_RETRY_COUNT + 1):
                 log_net_error(
-                    f"canvas LLM connection retry {retry_index}/2 provider={payload.provider} model={model}",
+                    f"canvas LLM connection retry {retry_index}/{CANVAS_LLM_CONNECT_RETRY_COUNT} provider={payload.provider} model={model}",
                     last_exc,
                     request_url,
                 )
@@ -15198,8 +15820,11 @@ async def canvas_llm(payload: CanvasLLMRequest):
         return response.json()
 
     raw = None
+    canvas_request_timeout = (
+        CANVAS_LLM_STREAM_REQUEST_TIMEOUT if streamable_processor_request else CANVAS_LLM_REQUEST_TIMEOUT
+    )
     try:
-        async with httpx.AsyncClient(timeout=CANVAS_LLM_REQUEST_TIMEOUT, **api_provider_httpx_options(_llm_provider)) as client:
+        async with httpx.AsyncClient(timeout=canvas_request_timeout, **api_provider_httpx_options(_llm_provider)) as client:
             if long_image_batches:
                 batch_count = len(long_image_batches)
                 batch_summaries = []
@@ -15214,6 +15839,12 @@ async def canvas_llm(payload: CanvasLLMRequest):
                         batch_instruction = (
                             f"{payload.message}\n\n"
                             "输入是一张超长图片的连续切片，图片按从上到下顺序排列；请覆盖全部片段并避免重复统计重叠区域。"
+                        )
+                    if not image_analysis.get("long_images"):
+                        batch_instruction = (
+                            f"{payload.message}\n\n"
+                            f"这是文件夹视觉素材的第 {batch_index}/{batch_count} 批代表图。"
+                            "请仅记录本批可核查的视觉要点、可读文字、页面角色和构图规律；不要补造未显示的信息，也不要提前输出最终结论。"
                         )
                     content_parts, ok_images = multimodal_content(batch_instruction, image_batch)
                     print(
@@ -15238,6 +15869,13 @@ async def canvas_llm(payload: CanvasLLMRequest):
                         "请在不编造信息的前提下合并重复项、保留必要的位置线索，并按原输出格式要求生成最终完整结论：\n\n"
                         + "\n\n---\n\n".join(batch_summaries)
                     )
+                    if not image_analysis.get("long_images"):
+                        synthesis_message = (
+                            f"{payload.message}\n\n"
+                            "以下是同一组文件夹视觉素材的分批观察记录。请在不编造信息的前提下合并重复项，"
+                            "保留输入范围和证据边界，并按原输出格式要求生成最终完整结论：\n\n"
+                            + "\n\n---\n\n".join(batch_summaries)
+                        )
                     raw = await post_chat(
                         client,
                         [*upstream_messages, {"role": "user", "content": synthesis_message}],
@@ -15386,6 +16024,15 @@ async def create_canvas(payload: CanvasCreateRequest):
                 "saimaManualMode": True,
                 "interactionMode": "manual-wiring",
                 "saimaTemplateInitialized": True,
+            })
+        elif workflow == "product-opportunity-v1":
+            nodes, connections = product_opportunity_v12_default_canvas_content()
+            canvas["nodes"] = nodes
+            canvas["connections"] = connections
+            settings.update({
+                "productProfileV12Initialized": True,
+                "productProfileV12Version": 1,
+                "productProfileTaskMode": "category",
             })
         canvas["settings"] = settings
         save_canvas(canvas)

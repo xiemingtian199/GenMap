@@ -3370,7 +3370,9 @@ function resetTransientRunState(list=nodes){
         if(node._cascadeFailed) node._cascadeFailed = false;
     });
 }
-const OPPORTUNITY_PROCESSOR_RECOVERY_TIMEOUT_MS = 5 * 60 * 1000;
+// 流式文本分析可能持续数分钟；等待与页面恢复窗口必须长于后端的流式读取窗口。
+const OPPORTUNITY_PROCESSOR_RECOVERY_TIMEOUT_MS = 16 * 60 * 1000;
+const OPPORTUNITY_PROCESSOR_REQUEST_TIMEOUT_MS = 15 * 60 * 1000;
 function recoverInterruptedOpportunityProcessorRuns(list=nodes, now=Date.now()){
     if(!isProductOpportunityWorkflow()) return false;
     let changed=false;
@@ -5208,12 +5210,82 @@ function mediaKindForUpload(file){
     if(type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac)(\?|$)/.test(name)) return 'audio';
     return 'image';
 }
+const OPPORTUNITY_IMPORT_BATCH_SIZE = 50;
 function isOpportunityImportFile(file){
     const name=String(file?.name || '').toLowerCase();
     return /\.(jpe?g|png|webp|gif|bmp|tiff?|avif|heic|heif|pdf|docx?|xls[xm]?|csv|txt|md|markdown|json)$/.test(name);
 }
 function opportunityFilesFromDataTransfer(dataTransfer){return [...(dataTransfer?.files || [])].filter(isOpportunityImportFile);}
-function isSupportedUploadFile(file){
+function opportunityNormaliseRelativePath(value, fallback='material'){
+    const parts=String(value || '').replace(/\\/g,'/').split('/').map(item=>item.trim()).filter(item=>item && item!=='.' && item!=='..');
+    return (parts.join('/') || String(fallback || 'material')).slice(0,900);
+}
+function opportunityImportRecord(file, relativePath='', folderName=''){
+    if(!file || !isOpportunityImportFile(file)) return null;
+    return {file,relativePath:opportunityNormaliseRelativePath(relativePath || file.webkitRelativePath || file.name,file.name),folderName:String(folderName || '').trim()};
+}
+function opportunityDropHasFiles(dataTransfer){
+    if(opportunityFilesFromDataTransfer(dataTransfer).length) return true;
+    return [...(dataTransfer?.items || [])].some(item=>{
+        const entry=dataTransferItemEntry(item);
+        return Boolean(entry?.isDirectory || entry?.isFile || item?.kind==='file');
+    });
+}
+function opportunityDropIncludesDirectory(dataTransfer){
+    return [...(dataTransfer?.items || [])].some(item=>Boolean(dataTransferItemEntry(item)?.isDirectory));
+}
+async function opportunityRecordsFromEntry(entry, folderName=''){
+    if(!entry) return [];
+    if(entry.isFile){
+        return new Promise(resolve=>entry.file(file=>{
+            const record=opportunityImportRecord(file,entry.fullPath || file?.webkitRelativePath || file?.name || '',folderName);
+            resolve(record?[record]:[]);
+        },()=>resolve([])));
+    }
+    if(!entry.isDirectory) return [];
+    const rootFolder=folderName || String(entry.name || '素材文件夹').trim();
+    const reader=entry.createReader();const children=[];
+    while(true){
+        const batch=await new Promise(resolve=>reader.readEntries(resolve,()=>resolve([])));
+        if(!batch.length) break;
+        children.push(...batch);
+    }
+    const nested=await Promise.all(children.map(child=>opportunityRecordsFromEntry(child,rootFolder)));
+    return nested.flat();
+}
+async function opportunityImportRecordsFromDataTransfer(dataTransfer){
+    const items=[...(dataTransfer?.items || [])];
+    const entries=items.map(dataTransferItemEntry).filter(Boolean);
+    if(entries.length){
+        const nested=await Promise.all(entries.map(entry=>opportunityRecordsFromEntry(entry,entry?.isDirectory ? entry.name : '')));
+        return nested.flat();
+    }
+    return [...(dataTransfer?.files || [])].map(file=>{
+        const relative=String(file?.webkitRelativePath || file?.name || '');
+        const folder=relative.includes('/') ? relative.split('/')[0] : '';
+        return opportunityImportRecord(file,relative,folder);
+    }).filter(Boolean);
+}
+async function importOpportunityDataTransfer(dataTransfer, point){
+    const records=await opportunityImportRecordsFromDataTransfer(dataTransfer);
+    if(!records.length) throw new Error('文件夹内没有可导入的图片、表格、PDF、Word 或 Markdown 素材。');
+    const folderGroups=new Map();const loose=[];
+    records.forEach(record=>{
+        const folder=String(record.folderName || '').trim();
+        if(folder){if(!folderGroups.has(folder))folderGroups.set(folder,[]);folderGroups.get(folder).push(record);}
+        else loose.push(record);
+    });
+    const created=[];let index=0;
+    for(const [folderName, groupRecords] of folderGroups){
+        const offset={x:Number(point?.x || 0)+(index%3)*430,y:Number(point?.y || 0)+Math.floor(index/3)*330};
+        created.push(...await importOpportunityFiles(groupRecords,offset,{folderName}));index+=1;
+    }
+    if(loose.length){
+        const offset={x:Number(point?.x || 0)+(index%3)*430,y:Number(point?.y || 0)+Math.floor(index/3)*330};
+        created.push(...await importOpportunityFiles(loose,offset));
+    }
+    return created;
+}function isSupportedUploadFile(file){
     const type = String(file?.type || '').toLowerCase();
     const name = String(file?.name || '').toLowerCase();
     return type.startsWith('image/') || type.startsWith('video/') || type.startsWith('audio/')
@@ -6130,23 +6202,75 @@ async function openOpportunityProcessorPicker(sourceNode, point){
     const node=workflow?.createProcessorFromTemplate?.(template,base);if(!node)return null;
     nodes.push(node);if(sourceNode && !connections.some(edge=>edge.from===sourceNode.id && edge.to===node.id))connections.push(connectionRecord(sourceNode.id,node.id));selected.clear();selected.add(node.id);render();scheduleSave();return node;
 }
-async function importOpportunityFiles(files, point){
-    if(!isProductOpportunityWorkflow() || !canvas?.id) return [];
-    const picked=[...(files || [])].filter(file=>file && file.name).slice(0,50);if(!picked.length)return [];
-    const form=new FormData();picked.forEach(file=>form.append('files',file,file.name));setStatus('正在导入本地素材…');
-    const response=await fetch(`/api/opportunity/workspaces/${encodeURIComponent(canvas.id)}/assets`,{method:'POST',body:form});const data=await response.json().catch(()=>({}));if(!response.ok)throw new Error(data?.detail || '素材导入失败。');
-    const p=opportunityGenericPoint(point,-140,-40);const created=[];const columns=Math.max(1,Math.ceil(Math.sqrt((data.files || []).length)));
-    (data.files || []).forEach((asset,index)=>{
-        const position={x:p.x+(index%columns)*320,y:p.y+Math.floor(index/columns)*270};
-        const isImage=String(asset?.media_kind || '').toLowerCase()==='image' && Boolean(asset?.url || asset?.relative_path);
-        const node=isImage
-            ? opportunityImageAssetNode(asset,position)
-            : window.ProductOpportunityWorkflow?.createNode?.('asset',{...position,title:asset.name || '素材',status:'ready',data:{asset}});
-        if(node){nodes.push(node);created.push(node);}
-    });
-    selected.clear();created.forEach(node=>selected.add(node.id));render();scheduleSave();setStatus(`已导入 ${created.length} 个素材`);return created;
+async function uploadOpportunityAssetRecords(records, folderName=''){
+    const uploaded=[];const total=records.length;
+    for(let start=0;start<total;start+=OPPORTUNITY_IMPORT_BATCH_SIZE){
+        const batch=records.slice(start,start+OPPORTUNITY_IMPORT_BATCH_SIZE);const form=new FormData();
+        batch.forEach(record=>{form.append('files',record.file,record.file.name);form.append('relative_paths',record.relativePath || record.file.name);});
+        if(folderName) form.append('folder_name',folderName);
+        setStatus(`正在导入本地素材 ${Math.min(start+batch.length,total)}/${total}`);
+        const response=await fetch(`/api/opportunity/workspaces/${encodeURIComponent(canvas.id)}/assets`,{method:'POST',body:form});
+        const payload=await response.json().catch(()=>({}));
+        if(!response.ok) throw new Error(payload?.detail || '素材导入失败。');
+        uploaded.push(...(Array.isArray(payload.files)?payload.files:[]));
+    }
+    return uploaded;
 }
-function addOpportunityNode(kind, point){
+function opportunityFolderSummary(assets){
+    const order=['image','spreadsheet','pdf','document','file'];
+    const labels={image:'图片',spreadsheet:'表格',pdf:'PDF',document:'文档',file:'其他'};
+    const buckets=new Map(order.map(kind=>[kind,{kind,label:labels[kind],count:0,previews:[],names:[]}]));
+    (assets || []).forEach(asset=>{
+        const kind=buckets.has(String(asset?.media_kind || '').toLowerCase())?String(asset.media_kind).toLowerCase():'file';
+        const bucket=buckets.get(kind);bucket.count+=1;
+        if(bucket.names.length<3) bucket.names.push(String(asset?.name || '').trim());
+        if(kind==='image' && bucket.previews.length<3 && String(asset?.url || '').trim()) bucket.previews.push({url:asset.url,name:asset.name || '图片素材'});
+    });
+    return {total:(assets || []).length,categories:order.map(kind=>buckets.get(kind)).filter(item=>item.count)};
+}
+function opportunityFolderMemberPosition(group, index){
+    const columns=2;const x=Number(group.x || 0)+380+(index%columns)*330;const y=Number(group.y || 0)+Math.floor(index/columns)*300;
+    return {x,y};
+}
+function opportunityImportedAssetNode(asset, point, folderGroupId=''){
+    const isImage=String(asset?.media_kind || '').toLowerCase()==='image' && Boolean(asset?.url || asset?.relative_path);
+    const node=isImage
+        ? opportunityImageAssetNode(asset,point)
+        : window.ProductOpportunityWorkflow?.createNode?.('asset',{...point,title:asset.name || '素材',status:'ready',data:{asset}});
+    if(node && folderGroupId){node.data=node.data || {};node.data.folderGroupId=folderGroupId;node.data.folderImportChild=true;}
+    return node;
+}
+async function importOpportunityFiles(files, point, options={}){
+    if(!isProductOpportunityWorkflow() || !canvas?.id) return [];
+    const records=[...(files || [])].map(item=>{
+        if(item?.file) return opportunityImportRecord(item.file,item.relativePath,item.folderName);
+        return opportunityImportRecord(item,item?.webkitRelativePath || item?.name || '', '');
+    }).filter(Boolean);
+    if(!records.length) return [];
+    const folderName=String(options?.folderName || '').trim();
+    const assets=await uploadOpportunityAssetRecords(records,folderName);
+    if(!assets.length) return [];
+    const p=opportunityGenericPoint(point,-140,-40);const created=[];
+    let group=null;
+    if(folderName){
+        group=window.ProductOpportunityWorkflow?.createNode?.('asset_group',{x:p.x,y:p.y,w:340,title:folderName,status:'ready',data:{
+            folderImport:true,folderName,folderCollapsed:true,folderSummary:opportunityFolderSummary(assets),memberNodeIds:[],
+            description:`文件夹导入：${folderName}`
+        }});
+        if(group) nodes.push(group);
+    }
+    const columns=Math.max(1,Math.ceil(Math.sqrt(assets.length)));
+    assets.forEach((asset,index)=>{
+        const position=group?opportunityFolderMemberPosition(group,index):{x:p.x+(index%columns)*320,y:p.y+Math.floor(index/columns)*270};
+        const node=opportunityImportedAssetNode(asset,position,group?.id || '');
+        if(node){nodes.push(node);created.push(node);if(group)group.data.memberNodeIds.push(node.id);}
+    });
+    selected.clear();
+    if(group) selected.add(group.id); else created.forEach(node=>selected.add(node.id));
+    render();scheduleSave();
+    setStatus(group?`已导入文件夹「${folderName}」：${created.length} 个素材（已折叠）`:`已导入 ${created.length} 个素材`);
+    return group?[group,...created]:created;
+}function addOpportunityNode(kind, point){
     if(!isProductOpportunityWorkflow()) return null;
     const workflow = window.ProductOpportunityWorkflow;
     if(!workflow?.createNode) return null;
@@ -6160,6 +6284,159 @@ function opportunityUpstreamNodes(nodeId){
     return (connections || []).filter(connection => connection.to === nodeId && connection.disabled !== true)
         .map(connection => nodes.find(node => node.id === connection.from)).filter(Boolean);
 }
+function opportunityProductProfileNode(){return nodes.find(node=>opportunityNodeKind(node)==='product_profile') || null;}
+function productProfileSkuCodes(profile){return [...new Set((profile?.data?.skus || []).map(sku=>String(sku?.code || sku?.name || '').trim()).filter(Boolean))];}
+function productProfileTaskSpec(taskType, sequence, skuCode=''){
+    if(taskType==='main_square')return {taskType,sequence,title:`主图方图 ${sequence}/5`,dimensions:'1440×1440'};
+    if(taskType==='detail')return {taskType,sequence,title:`详情图 ${sequence}/6`,dimensions:'1440×2880'};
+    return {taskType:'sku',sequence,title:`SKU 图 ${skuCode}`,dimensions:'1440×1920',skuCode};
+}
+function createProductProfileTask(profile, group, spec, index=0){
+    const workflow=window.ProductOpportunityWorkflow;if(!workflow?.createNode)return null;
+    const task=workflow.createNode('image_task',{x:Number(group?.x || 0)+470+(index%3)*450,y:Number(group?.y || 0)+Math.floor(index/3)*520,title:spec.title,data:{...spec,productProfileId:String(profile?.data?.productProfileId || 'product-profile-current'),prompt:'',requiresOwnProductRef:true}});
+    if(!task)return null;
+    task.data.productProfileId=String(profile?.data?.productProfileId || 'product-profile-current');
+    return task;
+}
+function connectProfileTask(group, task){
+    if(!group || !task || connections.some(edge=>edge.from===group.id&&edge.to===task.id))return;
+    const edge=connectionRecord(group.id,task.id);edge.channel='opportunity';edge.relation='task_member';edge.label='页面任务';connections.push(edge);
+}
+const PRODUCT_PROFILE_TASK_CATEGORY_SPECS=Object.freeze([
+    {categoryType:'main',title:'主图任务',x:170,y:-160},
+    {categoryType:'sku',title:'SKU 图任务',x:620,y:-160},
+    {categoryType:'detail',title:'详情图任务',x:1070,y:-160}
+]);
+function productProfileTaskGroups(profile){
+    const profileId=String(profile?.data?.productProfileId||'product-profile-current');
+    return nodes.filter(node=>opportunityNodeKind(node)==='task_group'&&String(node.data?.productProfileId||'')===profileId&&PRODUCT_PROFILE_TASK_CATEGORY_SPECS.some(spec=>spec.categoryType===node.data?.categoryType));
+}
+function createProductProfileTaskGroup(profile,spec){
+    const workflow=window.ProductOpportunityWorkflow;if(!workflow?.createNode)return null;
+    return workflow.createNode('task_group',{x:spec.x,y:spec.y,title:spec.title,status:'ready',data:{productProfileId:String(profile?.data?.productProfileId||'product-profile-current'),categoryType:spec.categoryType,mainCount:0,detailCount:0,createdTaskIds:[],v12Initialized:true,generatedSkuCodes:[]}});
+}
+function connectProductProfileCategory(profile,group){
+    if(!profile||!group||connections.some(edge=>edge.from===profile.id&&edge.to===group.id))return;
+    const edge=connectionRecord(profile.id,group.id);edge.channel='opportunity';edge.relation='product_profile';edge.label='商品档案';connections.push(edge);
+}
+function ensureProductProfileTaskGroups(profile){
+    const existing=new Map(productProfileTaskGroups(profile).map(group=>[String(group.data?.categoryType||''),group]));const created=[];
+    PRODUCT_PROFILE_TASK_CATEGORY_SPECS.forEach(spec=>{if(existing.has(spec.categoryType))return;const group=createProductProfileTaskGroup(profile,spec);if(group){created.push(group);existing.set(spec.categoryType,group);}});
+    return {groups:[...existing.values()],created};
+}
+function ensureOpportunityV12Profile(options={}){
+    if(!isProductOpportunityWorkflow())return null;
+    const workflow=window.ProductOpportunityWorkflow;if(!workflow?.createNode)return null;
+    let profile=opportunityProductProfileNode();let changed=false;
+    if(!profile){pushUndo();profile=workflow.createNode('product_profile',{x:-320,y:-160,title:'商品档案（当前）',w:430,status:'draft'});nodes.push(profile);changed=true;}
+    const result=ensureProductProfileTaskGroups(profile);
+    if(result.created.length){if(!changed)pushUndo();nodes.push(...result.created);result.created.forEach(group=>connectProductProfileCategory(profile,group));changed=true;}
+    result.groups.forEach(group=>{const skuCodes=productProfileSkuCodes(profile);group.data={...(group.data||{}),productProfileId:String(profile.data?.productProfileId||'product-profile-current'),skuCodes:skuCodes.join(', '),categoryType:String(group.data?.categoryType||'')};});
+    canvas.settings={...(canvas.settings||{}),productProfileV12Initialized:true,productProfileV12Version:1,productProfileTaskMode:'category'};
+    if(options.focus){selected.clear();selected.add(profile.id);}
+    if(changed||options.focus){render();scheduleSave();}
+    return profile;
+}
+function syncProductProfileTaskZone(profile){
+    if(!profile||opportunityNodeKind(profile)!=='product_profile')return [];
+    const result=ensureProductProfileTaskGroups(profile);if(result.created.length){pushUndo();nodes.push(...result.created);result.created.forEach(group=>connectProductProfileCategory(profile,group));}
+    const skuCodes=productProfileSkuCodes(profile);result.groups.forEach(group=>{group.data={...(group.data||{}),productProfileId:String(profile.data?.productProfileId||'product-profile-current'),skuCodes:skuCodes.join(', '),categoryType:String(group.data?.categoryType||'')};});
+    profile.updatedAt=new Date().toISOString();render();scheduleSave();return result.created;
+}
+function addOpportunityImageTaskFromGroup(group){
+    if(!isProductOpportunityWorkflow()||opportunityNodeKind(group)!=='task_group'||!group.data?.categoryType)return null;
+    const profile=opportunityProductProfileNode();if(!profile){showErrorModal('请先创建并填写商品档案。','缺少商品档案');return null;}
+    const category=String(group.data.categoryType);const typeMap={main:'main_square',sku:'sku',detail:'detail'};const type=typeMap[category];if(!type)return null;
+    const existing=(group.data.createdTaskIds||[]).map(id=>nodes.find(node=>node.id===id)).filter(node=>opportunityNodeKind(node)==='image_task');const sequence=existing.length+1;
+    let skuCode='';if(category==='sku'){
+        const codes=productProfileSkuCodes(profile);skuCode=String(window.prompt(`选择 SKU（输入编码）：\n${codes.join('\n')||'请先在商品档案中新增 SKU，或手动输入编码。'}`,codes[0]||'')||'').trim();if(!skuCode)return null;
+    }
+    const spec=productProfileTaskSpec(type,sequence,skuCode);if(category==='main')spec.title=主图 ;if(category==='detail')spec.title=详情图 ;const title=String(window.prompt('图片任务名称',spec.title)||'').trim();if(!title)return null;
+    const task=createProductProfileTask(profile,group,{...spec,title},existing.length);if(!task)return null;
+    task.title=title;task.data.productProfileId=String(profile.data?.productProfileId||'product-profile-current');task.data.skuCode=skuCode;
+    pushUndo();nodes.push(task);group.data.createdTaskIds=[...(group.data.createdTaskIds||[]),task.id];connectProfileTask(group,task);selected.clear();selected.add(task.id);render();scheduleSave();return task;
+}const PRODUCT_PROFILE_EXTRACTABLE_FIELDS=Object.freeze(['basic.brand','basic.productName','basic.category','basic.internalCode','basic.platform','basic.link','specs.packageForm','specs.packageSpec','specs.material','specs.formula','specs.specialProcess','specs.color','specs.size']);
+const PRODUCT_PROFILE_FIELD_LABELS=Object.freeze({
+    'basic.brand':['品牌名称','品牌','商标'],
+    'basic.productName':['产品名称','商品名称','产品名','品名'],
+    'basic.category':['产品类别','产品类目','品类','类目'],
+    'basic.internalCode':['产品编码','内部编码','产品型号','型号','货号','SKU编码'],
+    'basic.platform':['所属平台','销售平台','平台'],
+    'basic.link':['原始链接','商品链接','产品链接','链接'],
+    'specs.packageForm':['包装形式','包装类型','包装形态'],
+    'specs.packageSpec':['包装规格','产品规格','规格'],
+    'specs.material':['产品材质','材质'],
+    'specs.formula':['配方','主要成分','成分'],
+    'specs.specialProcess':['特殊工艺','生产工艺','工艺'],
+    'specs.color':['产品颜色','颜色'],
+    'specs.size':['产品尺寸','尺寸']
+});
+const productProfileMarkdownExtractionJobs=new Map();
+function profileEscapeRegex(value){return String(value||'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
+function profilePlainMarkdownValue(value){return String(value||'').replace(/!\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/\[([^\]]+)\]\([^)]*\)/g,'$1').replace(/[*_`]/g,'').replace(/<[^>]*>/g,'').replace(/\\([|*_`])/g,'$1').replace(/\s+/g,' ').trim().replace(/^[-—:：\s]+|[|\s]+$/g,'');}
+function profileNormalisedFieldLabel(value){return profilePlainMarkdownValue(value).toLowerCase().replace(/[\s:：|()（）\[\]【】]/g,'');}
+function profileFieldLabels(path){return (PRODUCT_PROFILE_FIELD_LABELS[path]||[]).slice().sort((a,b)=>b.length-a.length);}
+function profileFieldMatchesLabel(value,labels){const normalized=profileNormalisedFieldLabel(value);return labels.some(label=>normalized===profileNormalisedFieldLabel(label));}
+function profileMarkdownTableCells(line){return String(line||'').trim().replace(/^\||\|$/g,'').split('|').map(cell=>profilePlainMarkdownValue(cell));}
+function profileMarkdownTableDivider(line){return /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(String(line||''));}
+function profileFieldCandidateFromTable(lines,labels){
+    for(let index=0;index<lines.length;index+=1){
+        const cells=profileMarkdownTableCells(lines[index]);if(cells.length<2||profileMarkdownTableDivider(lines[index]))continue;
+        if(index+1<lines.length&&profileMarkdownTableDivider(lines[index+1])){
+            const headers=cells;const fieldIndexes=headers.map((cell,cellIndex)=>profileFieldMatchesLabel(cell,labels)?cellIndex:-1).filter(cellIndex=>cellIndex>=0);if(!fieldIndexes.length)continue;
+            for(let row=index+2;row<lines.length&&String(lines[row]||'').includes('|');row+=1){
+                const values=profileMarkdownTableCells(lines[row]);for(const cellIndex of fieldIndexes){const value=profilePlainMarkdownValue(values[cellIndex]);if(value)return {value,evidence:`第 ${row+1} 行表格`};}
+            }
+            continue;
+        }
+        if(profileFieldMatchesLabel(cells[0],labels)&&cells[1]&&!/^(?:内容|数值|值|说明)$/i.test(cells[1]))return {value:cells[1],evidence:`第 ${index+1} 行表格`};
+    }
+    return null;
+}
+function profileFieldCandidateFromText(text,path){
+    const labels=profileFieldLabels(path);if(!labels.length)return null;const lines=String(text||'').replace(/\r\n?/g,'\n').split('\n');const directPattern=new RegExp(`^\\s*(?:[-*+]\\s+|\\d+[.)]\\s+)?(?:${labels.map(profileEscapeRegex).join('|')})\\s*[：:]\\s*(.+?)\\s*$`,'i');
+    for(let index=0;index<lines.length;index+=1){
+        const clean=profilePlainMarkdownValue(lines[index]);const direct=clean.match(directPattern);if(direct){const value=profilePlainMarkdownValue(direct[1]);if(value)return {value,evidence:`第 ${index+1} 行`};}
+        const heading=String(lines[index]||'').match(/^#{1,6}\s+(.+?)\s*$/);if(heading&&profileFieldMatchesLabel(heading[1],labels)){
+            for(let next=index+1;next<Math.min(lines.length,index+5);next+=1){const raw=String(lines[next]||'');if(!raw.trim())continue;if(/^#{1,6}\s+/.test(raw)||raw.includes('|'))break;const value=profilePlainMarkdownValue(raw);if(value)return {value,evidence:`第 ${next+1} 行（${profilePlainMarkdownValue(heading[1])}）`};}
+        }
+    }
+    return profileFieldCandidateFromTable(lines,labels);
+}
+function profileSuggestionSourceText(source,documentText=''){
+    const data=source?.data||{};const asset=data.asset||{};return [source?.title,asset.name,data.label,data.content,documentText].filter(value=>typeof value==='string'&&value.trim()).join('\n');
+}
+function profileSuggestionCandidate(source,path,documentText=''){return profileFieldCandidateFromText(profileSuggestionSourceText(source,documentText),path);}
+function profileSuggestionValue(source,path,documentText=''){return profileSuggestionCandidate(source,path,documentText)?.value||'';}
+function profileCurrentValue(data,path){return String(path.split('.').reduce((value,key)=>value&&value[key],data)||'');}
+function addProductProfileSourceSuggestions(profile,source,documentText=''){
+    const data=profile.data||{};data.suggestions=Array.isArray(data.suggestions)?data.suggestions:[];data.confirmedFields=data.confirmedFields&&typeof data.confirmedFields==='object'?data.confirmedFields:{};
+    let suggestionCount=0;PRODUCT_PROFILE_EXTRACTABLE_FIELDS.forEach(path=>{const candidate=profileSuggestionCandidate(source,path,documentText);if(!candidate?.value||data.confirmedFields[path])return;data.suggestions.push({id:`profile_suggestion_${Date.now()}_${Math.random().toString(16).slice(2,7)}`,path,value:candidate.value,current:profileCurrentValue(data,path),sourceId:source.id,sourceTitle:source.title||source.data?.asset?.name||source.id,evidence:candidate.evidence||'',status:'pending'});suggestionCount+=1;});
+    const kind=opportunityNodeKind(source);if(!suggestionCount&&['asset','text_asset','result','asset_group'].includes(kind)){
+        const current=String(data.assetNodeIds||'');if(!current.split(/[,，]/).map(item=>item.trim()).includes(source.id)){data.suggestions.push({id:`profile_asset_${Date.now()}_${Math.random().toString(16).slice(2,7)}`,path:'assetNodeIds',value:source.id,current,sourceId:source.id,sourceTitle:source.title||source.data?.asset?.name||source.id,evidence:documentText?'已读取文档但未找到可采用字段':'' ,status:'pending'});suggestionCount+=1;}
+    }
+    return suggestionCount;
+}
+function productProfileMarkdownJobKey(profile,source){return `${profile?.id||''}:${source?.id||''}`;}
+function queueProductProfileMarkdownExtraction(profile,source,options={}){
+    const key=productProfileMarkdownJobKey(profile,source);if(productProfileMarkdownExtractionJobs.has(key))return productProfileMarkdownExtractionJobs.get(key);
+    const profileData=profile.data||{};profileData.extractionPendingSourceIds=[...new Set([...(Array.isArray(profileData.extractionPendingSourceIds)?profileData.extractionPendingSourceIds:[]),source.id])];profileData.extractionErrors=profileData.extractionErrors&&typeof profileData.extractionErrors==='object'?profileData.extractionErrors:{};
+    if(options.retry)delete profileData.extractionErrors[source.id];
+    const job=(async()=>{
+        const asset=source?.data?.asset||{};let state=opportunityMarkdownReaderState(asset,options.retry?{retry:true}:{});if(state.status==='error')throw new Error(state.error||'Markdown 读取失败。');if(state.status!=='ready')state=await state.promise;if(state.status!=='ready')throw new Error(state.error||'Markdown 读取失败。');
+        const liveProfile=nodes.find(node=>node.id===profile.id);if(!liveProfile||!opportunityUpstreamNodes(liveProfile.id).some(node=>node.id===source.id))return {changed:false,suggestionCount:0};const liveData=liveProfile.data||{};const suggestionCount=addProductProfileSourceSuggestions(liveProfile,source,state.markdown||'');liveData.extractionSourceIds=[...new Set([...(Array.isArray(liveData.extractionSourceIds)?liveData.extractionSourceIds:[]),source.id])];liveData.extractionPendingSourceIds=(liveData.extractionPendingSourceIds||[]).filter(id=>id!==source.id);if(liveData.extractionErrors)delete liveData.extractionErrors[source.id];if(source.data?.asset)source.data.asset.parse_status='已解析（商品档案）';liveProfile.updatedAt=new Date().toISOString();render();scheduleSave();return {changed:true,suggestionCount};
+    })().catch(error=>{const liveProfile=nodes.find(node=>node.id===profile.id);if(liveProfile?.data){const liveData=liveProfile.data;liveData.extractionPendingSourceIds=(liveData.extractionPendingSourceIds||[]).filter(id=>id!==source.id);liveData.extractionErrors={...(liveData.extractionErrors||{}),[source.id]:error?.message||String(error)};liveProfile.updatedAt=new Date().toISOString();if(source.data?.asset)source.data.asset.parse_status='解析失败';render();scheduleSave();}return {changed:false,suggestionCount:0,error:error?.message||String(error)};}).finally(()=>productProfileMarkdownExtractionJobs.delete(key));
+    productProfileMarkdownExtractionJobs.set(key,job);return job;
+}
+function collectProductProfileSourceSuggestions(profile=opportunityProductProfileNode(),options={}){
+    if(!profile||opportunityNodeKind(profile)!=='product_profile')return {changed:false,jobs:[],suggestionCount:0};const data=profile.data||{};const seen=new Set(Array.isArray(data.extractionSourceIds)?data.extractionSourceIds:[]);const pending=new Set(Array.isArray(data.extractionPendingSourceIds)?data.extractionPendingSourceIds:[]);const errors=data.extractionErrors&&typeof data.extractionErrors==='object'?data.extractionErrors:{};const jobs=[];let changed=false;let suggestionCount=0;
+    opportunityUpstreamNodes(profile.id).filter(source=>{if(!source||source.id===profile.id)return false;const asset=source.data?.asset||{};const legacyMarkdown=opportunityNodeKind(source)==='asset'&&isOpportunityMarkdownAsset(asset)&&asset.parse_status!=='已解析（商品档案）';return !seen.has(source.id)||legacyMarkdown;}).forEach(source=>{const asset=source.data?.asset||{};if(opportunityNodeKind(source)==='asset'&&isOpportunityMarkdownAsset(asset)){const key=productProfileMarkdownJobKey(profile,source);if(pending.has(source.id)){const existing=productProfileMarkdownExtractionJobs.get(key);if(existing)jobs.push(existing);return;}if(errors[source.id]&&!options.retryFailures)return;jobs.push(queueProductProfileMarkdownExtraction(profile,source,{retry:Boolean(options.retryFailures)}));changed=true;return;}suggestionCount+=addProductProfileSourceSuggestions(profile,source);seen.add(source.id);changed=true;});
+    data.extractionSourceIds=[...seen];if(changed)profile.updatedAt=new Date().toISOString();return {changed,jobs,suggestionCount};
+}
+function syncProductProfileSourceSuggestions(profile=opportunityProductProfileNode()){return collectProductProfileSourceSuggestions(profile).changed;}
+async function extractProductProfileSourceSuggestions(profile=opportunityProductProfileNode()){
+    const result=collectProductProfileSourceSuggestions(profile,{retryFailures:true});const outcomes=await Promise.all(result.jobs);return {changed:result.changed||outcomes.some(item=>item?.changed),suggestionCount:Number(result.suggestionCount||0)+outcomes.reduce((total,item)=>total+Number(item?.suggestionCount||0),0),errors:outcomes.map(item=>item?.error).filter(Boolean)};
+}
 function opportunityInputType(node){
     if(node?.type==='image' && node.url)return 'image';
     if(node?.type==='output')return 'result';
@@ -6169,7 +6446,7 @@ function opportunityInputType(node){
         const media=String(node.data?.asset?.media_kind || '').toLowerCase();
         return media==='image'?'image':'file';
     }
-    if(kind==='text_asset')return 'text';if(kind==='asset_group')return 'group';if(kind==='result')return 'result';if(kind==='workflow_slot')return 'slot';
+    if(kind==='text_asset' || kind==='product_profile')return 'text';if(kind==='asset_group')return 'group';if(kind==='result')return 'result';if(kind==='workflow_slot')return 'slot';
     return 'other';
 }
 function opportunityIsMaterialGroup(node){
@@ -6185,7 +6462,25 @@ function opportunityGroupMemberNodes(node){
     memberIds.delete(node.id);
     return [...memberIds].map(id=>nodes.find(item=>item.id===id)).filter(Boolean);
 }
-function opportunityInputTypes(node, visited=new Set()){
+function opportunityFolderGroupForAsset(node){
+    const groupId=String(node?.data?.folderGroupId || '').trim();
+    if(!groupId) return null;
+    const group=nodes.find(item=>item?.id===groupId);
+    return group?.data?.folderImport===true ? group : null;
+}
+function opportunityAssetCollapsedInFolderGroup(node){
+    const group=opportunityFolderGroupForAsset(node);
+    return Boolean(group && group.data?.folderCollapsed!==false);
+}
+function toggleOpportunityFolderGroup(group){
+    if(!group?.data?.folderImport) return;
+    const expanding=group.data.folderCollapsed!==false;
+    group.data.folderCollapsed=!expanding;
+    if(expanding){
+        opportunityGroupMemberNodes(group).forEach((member,index)=>Object.assign(member,opportunityFolderMemberPosition(group,index)));
+    }
+    selected.clear();selected.add(group.id);render();scheduleSave();
+}function opportunityInputTypes(node, visited=new Set()){
     if(!node || visited.has(node.id))return [];
     const nextVisited=new Set(visited);nextVisited.add(node.id);
     if(opportunityIsMaterialGroup(node)){
@@ -6210,6 +6505,7 @@ function opportunityInputSummary(node, visited=new Set()){
     if(node?.type==='image' && node.url){const asset=data.asset || {};return `图片素材卡「${node.name || asset.name || node.title || node.id}」
 本机副本：${node.url}`;}
     if(kind==='text_asset')return `文字素材卡「${node.title || data.label || node.id}」\n${String(data.content || '').trim()}`;
+    if(kind==='product_profile'){const basic=data.basic||{}, specs=data.specs||{};const skus=Array.isArray(data.skus)?data.skus:[];return [`标准商品档案「${node.title || node.id}」`,`品牌：${basic.brand||'未提供'}`,`产品：${basic.productName||'未提供'}`,`类目：${basic.category||'未提供'}`,`平台：${basic.platform||'未提供'}`,`规格：${[specs.packageForm,specs.packageSpec,specs.material,specs.formula,specs.specialProcess,specs.color,specs.size].filter(Boolean).join('；')||'未提供'}`,`SKU：${skus.map(item=>[item.code,item.name,item.spec,item.price].filter(Boolean).join(' / ')).filter(Boolean).join('；')||'未提供'}`,`已绑定素材卡：${data.assetNodeIds||'未提供'}`].join('\n');}
     if(kind==='result')return `输出素材卡「${node.title || node.id}」\n${String(data.content || '').trim()}`;
     if(kind==='asset'){
         const asset=data.asset || {};return `文件素材「${asset.name || node.title || node.id}」\n类型：${asset.media_kind || 'file'}\n本机副本：${asset.url || '未提供 URL'}\n解析状态：${asset.parse_status || '待解析'}`;
@@ -6229,14 +6525,64 @@ function opportunityInputImageReferences(node, visited=new Set()){
     if(opportunityNodeKind(node)==='asset' && String(asset.media_kind || '').toLowerCase()==='image' && asset.url)return [asset.url];
     return [];
 }
-function opportunityInputFileReferences(node, visited=new Set()){
+function opportunityEvenlySpacedItems(items, limit){
+    const source=Array.isArray(items)?items.filter(Boolean):[];const count=Math.max(0,Number(limit)||0);
+    if(!count || !source.length)return [];
+    if(source.length<=count)return source.slice();
+    if(count===1)return [source[0]];
+    const selected=[];const used=new Set();
+    for(let index=0;index<count;index++){
+        const candidate=Math.round(index*(source.length-1)/(count-1));
+        if(!used.has(candidate)){used.add(candidate);selected.push(source[candidate]);}
+    }
+    return selected;
+}
+function opportunityVisualSourceRole(name){
+    const value=String(name || '').toLowerCase();
+    if(/stitched-image|详情|detail|long/.test(value))return 'detail';
+    if(/主图|main/.test(value))return 'main';
+    if(/sku/.test(value))return 'sku';
+    return 'other';
+}
+function opportunityVisualInputCandidates(node, visited=new Set(), groupId=''){
+    if(!node || visited.has(node.id))return [];
+    const nextVisited=new Set(visited);nextVisited.add(node.id);
+    if(opportunityIsMaterialGroup(node))return opportunityGroupMemberNodes(node).flatMap(member=>opportunityVisualInputCandidates(member,nextVisited,node.id));
+    const data=node.data || {};const asset=data.asset || {};
+    const url=String(node?.type==='image'?(node.url || asset.url || asset.relative_path || ''):(asset.url || asset.relative_path || '')).trim();
+    const media=String(asset.media_kind || node.mediaKind || '').toLowerCase();
+    if(!url || (media && media!=='image') || (node?.type!=='image' && opportunityNodeKind(node)!=='asset'))return [];
+    const sourcePath=String(asset.source_relative_path || asset.relativePath || asset.name || node.name || node.title || '').replace(/\\/g,'/');
+    const parts=sourcePath.split('/').filter(Boolean);
+    const folderKey=parts.slice(0,-1).join('/') || String(asset.folder_name || groupId || node.id);
+    const name=String(asset.name || node.name || node.title || parts.at(-1) || '图片素材');
+    return [{url,name,folderKey,groupId:String(groupId || ''),role:opportunityVisualSourceRole(`${sourcePath} ${name}`)}];
+}
+function opportunityVisualAnalysisImageReferences(sources){
+    const candidates=[];const seen=new Set();
+    (sources || []).forEach(source=>opportunityVisualInputCandidates(source).forEach(item=>{
+        if(!item?.url || seen.has(item.url))return;seen.add(item.url);candidates.push(item);
+    }));
+    const folders=new Map();candidates.forEach(item=>{const key=item.folderKey || item.groupId || '未分组';if(!folders.has(key))folders.set(key,[]);folders.get(key).push(item);});
+    const selected=[];
+    folders.forEach(items=>{
+        const byRole={detail:[],main:[],sku:[],other:[]};items.forEach(item=>(byRole[item.role] || byRole.other).push(item));
+        selected.push(...opportunityEvenlySpacedItems(byRole.detail,2));
+        selected.push(...opportunityEvenlySpacedItems(byRole.main,3));
+        selected.push(...opportunityEvenlySpacedItems(byRole.sku,1));
+        if(!byRole.detail.length && !byRole.main.length)selected.push(...opportunityEvenlySpacedItems(byRole.other,1));
+    });
+    const deduped=[];const selectedUrls=new Set();selected.forEach(item=>{if(!selectedUrls.has(item.url)){selectedUrls.add(item.url);deduped.push(item);}});
+    const capped=deduped.slice(0,32);
+    return {items:capped,urls:capped.map(item=>item.url),total:candidates.length,folderCount:folders.size,omitted:Math.max(0,candidates.length-capped.length)};
+}function opportunityInputFileReferences(node, visited=new Set()){
     if(!node || visited.has(node.id)) return [];
     const nextVisited=new Set(visited);nextVisited.add(node.id);
     if(opportunityIsMaterialGroup(node)) return opportunityGroupMemberNodes(node).flatMap(member=>opportunityInputFileReferences(member,nextVisited));
     if(opportunityNodeKind(node)!=='asset') return [];
     const asset=node.data?.asset || {};const url=String(asset.url || asset.relative_path || '').trim();
     if(!url || String(asset.media_kind || '').toLowerCase()==='image') return [];
-    return [{url,name:String(asset.name || node.title || node.id)}];
+    return [{url,name:String(asset.source_relative_path || asset.relativePath || asset.name || node.title || node.id),source_relative_path:String(asset.source_relative_path || '')}];
 }
 function opportunityMarkParsedInputAssets(sources, parsedAttachments){
     const urls=new Set((parsedAttachments || []).map(item=>String(item?.url || '')).filter(Boolean));
@@ -6255,7 +6601,36 @@ function opportunityMarkParsedInputAssets(sources, parsedAttachments){
     };
     (sources || []).forEach(visit);
     return changed;
-}function opportunityRequiredInputGaps(node, upstream){
+}function opportunityProcessorTemplateId(node){
+    return String(node?.data?.templateId || node?.data?.templateSnapshot?.id || '').trim();
+}
+function opportunitySourceUsesTemplate(source,templateId,visited=new Set()){
+    if(!source || visited.has(source.id))return false;
+    const nextVisited=new Set(visited);nextVisited.add(source.id);
+    if(opportunityProcessorTemplateId(source)===templateId)return true;
+    if(opportunityNodeKind(source)==='result'){
+        if(String(source.data?.templateSnapshot?.id || '').trim()===templateId)return true;
+        const parent=nodes.find(item=>item.id===source.data?.parentNodeId);
+        if(opportunityProcessorTemplateId(parent)===templateId)return true;
+    }
+    if(opportunityNodeKind(source)==='text_asset'){
+        const result=nodes.find(item=>item.id===source.data?.sourceResultId);
+        const parent=nodes.find(item=>item.id===source.data?.parentNodeId);
+        if(opportunitySourceUsesTemplate(result,templateId,nextVisited) || opportunityProcessorTemplateId(parent)===templateId)return true;
+    }
+    if(opportunityIsMaterialGroup(source))return opportunityGroupMemberNodes(source).some(member=>opportunitySourceUsesTemplate(member,templateId,nextVisited));
+    return false;
+}
+function opportunityTemplateSpecificInputGaps(node,upstream){
+    const templateId=opportunityProcessorTemplateId(node);const gaps=[];
+    if(templateId==='product-document-summary' && !upstream.some(source=>opportunityNodeKind(source)==='product_profile'))gaps.push('标准商品档案：请连接当前画布的“商品档案（当前）”卡，再补充我品资料。');
+    if(templateId==='product-comparison'){
+        if(!upstream.some(source=>opportunitySourceUsesTemplate(source,'product-document-summary')))gaps.push('我品基础信息文档：请连接“我品文档总结”的输出素材卡。');
+        if(!upstream.some(source=>opportunitySourceUsesTemplate(source,'competitor-summary')))gaps.push('竞品基础信息文档：请连接至少一张“竞品总结”的输出素材卡。');
+    }
+    return gaps;
+}
+function opportunityRequiredInputGaps(node, upstream){
     const requirements=Array.isArray(node?.data?.inputRequirements)?node.data.inputRequirements:[];const gaps=[];
     requirements.filter(item=>item?.required).forEach(item=>{
         const allowed=Array.isArray(item.allowed_types)?item.allowed_types:[];
@@ -6274,22 +6649,134 @@ async function saveOpportunitySnapshot(kind,node,payload){
 async function saveOpportunityNodeOutput(node,result){
     if(!canvas?.id)return null;try{const response=await fetch(`/api/opportunity/workspaces/${encodeURIComponent(canvas.id)}/node-outputs`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({node_id:node.id,title:result.title || node.title || '节点输出素材',payload:result})});return response.ok?await response.json():null;}catch(_){return null;}
 }
+function opportunityPromptCardsFromResult(content){
+    const source=String(content || '');
+    const blockPattern=/```([a-zA-Z0-9_-]*)\s*\r?\n([\s\S]*?)```/g;
+    let match;let sawPromptCards=false;let parseError='';
+    while((match=blockPattern.exec(source))){
+        if(String(match[1] || '').trim().toLowerCase()!=='prompt_cards')continue;
+        sawPromptCards=true;
+        try{
+            const parsed=JSON.parse(String(match[2] || '').trim());
+            const rows=Array.isArray(parsed)?parsed:(Array.isArray(parsed?.cards)?parsed.cards:null);
+            if(!rows)throw new Error('`cards` 必须是数组。');
+            return rows.map((row,index)=>{
+                if(!row || typeof row!=='object')throw new Error(`第 ${index+1} 项不是对象。`);
+                const prompt=String(row.prompt ?? row.image_prompt ?? row.positive_prompt ?? row['正向提示词'] ?? '').trim();
+                if(!prompt)throw new Error(`第 ${index+1} 项缺少 prompt。`);
+                const title=String(row.title ?? row.name ?? `图片 ${String(index+1).padStart(2,'0')}`).trim().slice(0,100) || `图片 ${String(index+1).padStart(2,'0')}`;
+                return {
+                    title,
+                    prompt,
+                    source:String(row.source ?? row.source_section ?? row['来源'] ?? '').trim().slice(0,300),
+                    negativePrompt:String(row.negative_prompt ?? row.negativePrompt ?? row['负向提示词'] ?? '').trim()
+                };
+            });
+        }catch(error){parseError=error?.message || String(error);}
+    }
+    if(!sawPromptCards)throw new Error('提示词提取节点未返回 `prompt_cards` JSON 代码块，未创建提示词卡。');
+    throw new Error(`提示词卡格式无效：${parseError || '无法解析 `prompt_cards` JSON。'}`);
+}
+function opportunityCreatePromptTextAssets(node,result,cards){
+    const workflow=window.ProductOpportunityWorkflow;
+    if(!workflow || !Array.isArray(cards))return [];
+    nodes.filter(item=>opportunityNodeKind(item)==='text_asset' && item.data?.parentNodeId===node.id && item.data?.promptExtractionCard && item.data?.current!==false).forEach(item=>{
+        item.data={...(item.data || {}),current:false};item.status='old';
+    });
+    const created=[];const columns=2;const baseX=Number(result.x || 0)+Math.max(420,Number(result.w || 390)+50);const baseY=Number(result.y || 0);const outputVersion=Number(result.data?.outputVersion || 1);
+    cards.forEach((card,index)=>{
+        const row=Math.floor(index / columns),column=index % columns;
+        const cardTitle=`提示词卡 ${String(index+1).padStart(2,'0')}｜${card.title}`;
+        const content=[
+            `来源输出：${result.title || node.title || '提示词提取'}`,
+            card.source ? `来源章节：${card.source}` : '',
+            '## 生图提示词',card.prompt,
+            card.negativePrompt ? `## 负向提示词\n${card.negativePrompt}` : ''
+        ].filter(Boolean).join('\n\n');
+        const promptCard=workflow.createTextAsset({
+            x:baseX+column*430,y:baseY+row*300,title:cardTitle,status:'current',
+            data:{
+                label:'由提示词提取节点生成；可直接连接 API 生图节点。',
+                tags:['生图提示词','提示词提取','节点输出'],content,imagePrompt:card.prompt,
+                parentNodeId:node.id,sourceResultId:result.id,promptExtractionCard:true,
+                outputVersion,current:true,workflowInstanceId:node.data?.workflowInstanceId || '',
+                sourceSection:card.source || '',negativePrompt:card.negativePrompt || ''
+            }
+        });
+        if(!promptCard)throw new Error('无法创建提示词文字素材卡。');
+        nodes.push(promptCard);
+        if(!connections.some(edge=>edge.from===node.id && edge.to===promptCard.id)){
+            const edge=connectionRecord(node.id,promptCard.id);
+            edge.channel='opportunity';edge.relation='produces';edge.label=opportunityRelationLabel('produces');connections.push(edge);
+        }
+        created.push(promptCard);
+    });
+    return created;
+}
 async function runOpportunityProcessor(node){
     if(!isProductOpportunityWorkflow() || opportunityNodeKind(node)!=='processor' || node.status==='running')return;
-    const upstream=opportunityUpstreamNodes(node.id);const gaps=opportunityRequiredInputGaps(node,upstream);
+    const upstream=opportunityUpstreamNodes(node.id);const gaps=[...opportunityRequiredInputGaps(node,upstream),...opportunityTemplateSpecificInputGaps(node,upstream)];
     if(gaps.length){node.status='waiting_data';node.data={...(node.data || {}),gaps};render();scheduleSave();return;}
     const data=node.data || {};const prompt=String(data.prompt || '').trim();const outputRequirements=String(data.outputRequirements || '').trim();
     if(!prompt || !outputRequirements){node.status='waiting_data';node.data={...data,gaps:[!prompt?'请填写分析提示词要求。':'',!outputRequirements?'请填写输出格式要求。':''].filter(Boolean)};render();scheduleSave();return;}
-    const inputs=upstream.map(source=>opportunityInputSummary(source)).filter(Boolean);const snapshot={node_id:node.id,template_snapshot:data.templateSnapshot || null,upstream:upstream.map(source=>({id:source.id,title:source.title,kind:opportunityNodeKind(source),status:source.status,data:source.data || {}})),prompt,output_requirements:outputRequirements,created_at:new Date().toISOString()};
+    const templateId=opportunityProcessorTemplateId(node);
+    const visualInputs=templateId==='visual-analysis'?opportunityVisualAnalysisImageReferences(upstream):null;
+    const inputs=upstream.map(source=>opportunityInputSummary(source)).filter(Boolean);
+    if(visualInputs){
+        const selectedNames=visualInputs.items.map(item=>item.name).join('、');
+        inputs.push(`视觉分析输入：从 ${visualInputs.total} 张图片、${visualInputs.folderCount} 个子目录中选取 ${visualInputs.items.length} 张代表图（长详情页由后端按原始像素切片抽样；SKU 仅保留代表款）。${selectedNames?`本次图片：${selectedNames}`:''}`);
+    }
+    const snapshot={node_id:node.id,template_snapshot:data.templateSnapshot || null,upstream:upstream.map(source=>({id:source.id,title:source.title,kind:opportunityNodeKind(source),status:source.status,data:source.data || {}})),prompt,output_requirements:outputRequirements,visual_input_selection:visualInputs?{total:visualInputs.total,folders:visualInputs.folderCount,selected:visualInputs.items.map(item=>({name:item.name,role:item.role,folder:item.folderKey}))}:null,created_at:new Date().toISOString()};
     node.status='running';node.data={...data,gaps:[],lastRunError:'',lastRunStartedAt:new Date().toISOString()};render();scheduleSave();await saveOpportunitySnapshot('processor_input',node,snapshot);
     try{
-        const requestMessage=['节点名称：'+String(node.title || ''),'分析提示词要求：'+prompt,'输出格式要求：'+outputRequirements,'本次固定上游输入：'+(inputs.join('\n\n---\n\n') || '（本节点没有连接上游输入）')].join('\n\n');
-        const configured=opportunityTextModelConfig();if(configured.error)throw new Error(configured.error);node.data={...node.data,provider:configured.provider,model:configured.model};const imageInputs=[...new Set(upstream.flatMap(source=>opportunityInputImageReferences(source)).filter(Boolean))];const fileAttachments=[...new Map(upstream.flatMap(source=>opportunityInputFileReferences(source)).filter(item=>item?.url).map(item=>[item.url,item])).values()];const requestBody={provider:configured.provider,model:configured.model,system_prompt:'你是本地产品机会画布中的处理节点。只能依据上游输入，信息不足必须在输出中明确列为数据缺口，不得把竞品或示例内容写成我品事实。',message:requestMessage,images:imageInputs,attachments:fileAttachments,analysis_profile:data.templateId==='review-analysis'?'review_analysis':''};
-        const response=await fetch('/api/canvas-llm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(requestBody)});
-        const payload=await response.json().catch(()=>({}));if(!response.ok)throw new Error(payload?.detail || '模型调用失败。');opportunityMarkParsedInputAssets(upstream, payload?.attachment_context?.parsed_attachments);const content=String(payload?.text || '').trim();if(!content)throw new Error('模型未返回可用结果。');
+        const conciseInstruction=data.templateId==='link-performance-analysis'?'运行约束：先对全部输入行完成汇总、排序或分组；当链接或商品超过 20 条时，正文仅展示总计、趋势、Top/Bottom 10 和异常样本，不得逐行复述全部链接。':'';
+        const requestMessage=['节点名称：'+String(node.title || ''),'分析提示词要求：'+prompt,'输出格式要求：'+outputRequirements,conciseInstruction,'本次固定上游输入：'+(inputs.join('\n\n---\n\n') || '（本节点没有连接上游输入）')].filter(Boolean).join('\n\n');
+        const configured=opportunityTextModelConfig();if(configured.error)throw new Error(configured.error);
+        node.data={...node.data,provider:configured.provider,model:configured.model};
+        const imageInputs=visualInputs ? visualInputs.urls : [...new Set(upstream.flatMap(source=>opportunityInputImageReferences(source)).filter(Boolean))];
+        const fileAttachments=[...new Map(upstream.flatMap(source=>opportunityInputFileReferences(source)).filter(item=>item?.url).map(item=>[item.url,item])).values()];
+        const requestBody={
+            provider:configured.provider,model:configured.model,
+            system_prompt:'你是本地产品机会画布中的处理节点。只能依据上游输入，信息不足必须在输出中明确列为数据缺口，不得把竞品或示例内容写成我品事实。',
+            message:requestMessage,images:imageInputs,attachments:fileAttachments,
+            analysis_profile:data.templateId==='review-analysis'?'review_analysis':data.templateId==='link-performance-analysis'?'link_performance_analysis':data.templateId==='visual-analysis'?'visual_analysis':'processor_text'
+        };
+        const controller=new AbortController();let requestTimedOut=false;
+        const requestTimeout=setTimeout(()=>{requestTimedOut=true;controller.abort();},OPPORTUNITY_PROCESSOR_REQUEST_TIMEOUT_MS);
+        let response;let payload;
+        try{
+            response=await fetch('/api/canvas-llm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(requestBody),signal:controller.signal});
+            payload=await response.json().catch(()=>({}));
+        }catch(error){
+            if(requestTimedOut)throw new Error('文本模型在 15 分钟内未返回。本次已停止等待且不会自动重试，避免上游可能已接收请求后重复消耗；请稍后确认输入后手动重新运行。');
+            throw error;
+        }finally{clearTimeout(requestTimeout);}
+        if(!response.ok)throw new Error(payload?.detail || '模型调用失败。');
+        const tableProfiles=Array.isArray(payload?.attachment_context?.table_profiles)?payload.attachment_context.table_profiles:[];
+        if(tableProfiles.length){
+            snapshot.table_profiles=tableProfiles;
+            node.data={...node.data,lastTableProfiles:tableProfiles};
+            await saveOpportunitySnapshot('processor_table_profile',node,{node_id:node.id,template_id:data.templateId || '',profiles:tableProfiles,created_at:new Date().toISOString()});
+        }
+        opportunityMarkParsedInputAssets(upstream,payload?.attachment_context?.parsed_attachments);
+        const content=String(payload?.text || '').trim();if(!content)throw new Error('模型未返回可用结果。');
+        const extractedPromptCards=data.templateId==='prompt-extractor'?opportunityPromptCardsFromResult(content):null;
         nodes.filter(item=>opportunityNodeKind(item)==='result' && item.data?.parentNodeId===node.id && item.data?.current!==false).forEach(item=>{item.data.current=false;item.status='old';});
-        const result=window.ProductOpportunityWorkflow?.createResult?.({x:Number(node.x || 0)+Math.max(420,Number(node.w || 410)+50),y:Number(node.y || 0),title:`${node.title}｜输出素材`,status:'current',data:{parentNodeId:node.id,templateSnapshot:data.templateSnapshot || null,inputSnapshot:snapshot,content,outputFields:{},outputVersion:(nodes.filter(item=>opportunityNodeKind(item)==='result' && item.data?.parentNodeId===node.id).length+1),current:true,workflowInstanceId:data.workflowInstanceId || '',model:payload?.model || configured.model}});
-        if(!result)throw new Error('无法创建输出素材卡。');nodes.push(result);ensureOpportunityOutputMaterialConnections();node.status='generated';node.data={...node.data,currentResultId:result.id,lastRunFinishedAt:new Date().toISOString(),runHistory:[...(Array.isArray(node.data?.runHistory)?node.data.runHistory:[]),{result_id:result.id,finished_at:new Date().toISOString(),status:'generated'}].slice(-50)};markOpportunityDownstreamStale(node,'上游处理节点产生了新输出素材版本');await saveOpportunityNodeOutput(node,{title:result.title,node_id:node.id,result_node_id:result.id,template_snapshot:data.templateSnapshot || null,input_snapshot:snapshot,content,created_at:new Date().toISOString()});selected.clear();selected.add(result.id);render();scheduleSave();
+        const outputVersion=nodes.filter(item=>opportunityNodeKind(item)==='result' && item.data?.parentNodeId===node.id).length+1;
+        const result=window.ProductOpportunityWorkflow?.createResult?.({
+            x:Number(node.x || 0)+Math.max(420,Number(node.w || 410)+50),y:Number(node.y || 0),title:`${node.title}｜输出素材`,status:'current',
+            data:{parentNodeId:node.id,templateSnapshot:data.templateSnapshot || null,inputSnapshot:snapshot,content,outputFields:{},outputVersion,current:true,workflowInstanceId:data.workflowInstanceId || '',model:payload?.model || configured.model}
+        });
+        if(!result)throw new Error('无法创建输出素材卡。');
+        nodes.push(result);ensureOpportunityOutputMaterialConnections();
+        const promptCards=extractedPromptCards===null?[]:opportunityCreatePromptTextAssets(node,result,extractedPromptCards);
+        node.status='generated';node.data={
+            ...node.data,currentResultId:result.id,promptCardIds:promptCards.map(item=>item.id),lastRunFinishedAt:new Date().toISOString(),
+            runHistory:[...(Array.isArray(node.data?.runHistory)?node.data.runHistory:[]),{result_id:result.id,prompt_card_ids:promptCards.map(item=>item.id),finished_at:new Date().toISOString(),status:'generated'}].slice(-50)
+        };
+        markOpportunityDownstreamStale(node,'上游处理节点产生了新输出素材版本');
+        await saveOpportunityNodeOutput(node,{title:result.title,node_id:node.id,result_node_id:result.id,prompt_card_ids:promptCards.map(item=>item.id),prompt_cards:extractedPromptCards || [],template_snapshot:data.templateSnapshot || null,input_snapshot:snapshot,content,created_at:new Date().toISOString()});
+        selected.clear();(promptCards.length?promptCards:[result]).forEach(item=>selected.add(item.id));render();scheduleSave();
     }catch(error){node.status='failed';node.data={...node.data,lastRunError:error?.message || String(error),lastRunFinishedAt:new Date().toISOString()};render();scheduleSave();showErrorModal(error?.message || String(error),'处理节点运行失败');}
 }
 
@@ -6303,6 +6790,70 @@ function setOpportunityCurrentResult(result){
 }
 function promoteOpportunityResult(result){
     if(opportunityNodeKind(result)!=='result')return;const node=addOpportunityTextAsset({x:Number(result.x || 0)+60,y:Number(result.y || 0)+Math.max(260,Number(result.h || 220)+40)},{label:`来自输出素材卡：${result.title}`,content:String(result.data?.content || ''),tags:['输出素材转文字素材']});if(node && !connections.some(edge=>edge.from===result.id && edge.to===node.id)){connections.push(connectionRecord(result.id,node.id));render();scheduleSave();}
+}
+const OPPORTUNITY_MARKDOWN_PREVIEW_MAX_CHARS=24000;
+const OPPORTUNITY_MARKDOWN_PREVIEW_MAX_BYTES=65536;
+const opportunityMarkdownPreviewCache=new Map();
+const opportunityMarkdownReaderCache=new Map();
+function isOpportunityMarkdownAsset(asset){
+    const value=String(asset?.name || asset?.url || asset?.relative_path || '').split(/[?#]/,1)[0];
+    return /\.(?:md|markdown)$/i.test(value) || /(?:^|\/)markdown(?:;|$)/i.test(String(asset?.mime || ''));
+}
+function opportunityMarkdownAssetKey(asset){return String(asset?.url || asset?.relative_path || asset?.asset_id || asset?.name || '').trim();}
+function opportunityMarkdownAssetFullInlineContent(asset){
+    for(const value of [asset?.markdown,asset?.content,asset?.text]){
+        if(typeof value==='string' && value.trim()) return value.replace(/^\uFEFF/,'');
+    }
+    return '';
+}
+function opportunityMarkdownAssetInlineContent(asset){return opportunityMarkdownAssetFullInlineContent(asset).slice(0,OPPORTUNITY_MARKDOWN_PREVIEW_MAX_CHARS);}
+async function readOpportunityMarkdownPreviewResponse(response){
+    if(!response.ok) throw new Error(`读取 Markdown 失败（${response.status}）`);
+    if(!response.body) return (await response.text()).replace(/^\uFEFF/,'').slice(0,OPPORTUNITY_MARKDOWN_PREVIEW_MAX_CHARS);
+    const reader=response.body.getReader();const decoder=new TextDecoder('utf-8');let markdown='';let completed=false;
+    try{
+        while(markdown.length<OPPORTUNITY_MARKDOWN_PREVIEW_MAX_CHARS){
+            const chunk=await reader.read();if(chunk.done){completed=true;break;}
+            markdown+=decoder.decode(chunk.value,{stream:true});
+        }
+        if(markdown.length>=OPPORTUNITY_MARKDOWN_PREVIEW_MAX_CHARS) await reader.cancel();
+        else if(completed) markdown+=decoder.decode();
+    }finally{try{reader.releaseLock();}catch(_){}}
+    return markdown.replace(/^\uFEFF/,'').slice(0,OPPORTUNITY_MARKDOWN_PREVIEW_MAX_CHARS);
+}
+function refreshOpportunityMarkdownPreviewNodes(key){
+    const ids=nodes.filter(node=>opportunityNodeKind(node)==='asset'&&opportunityMarkdownAssetKey(node.data?.asset||{})===key).map(node=>node.id);
+    if(ids.length) refreshNodes(ids);
+}
+function opportunityMarkdownPreviewState(asset, options={}){
+    const inline=opportunityMarkdownAssetInlineContent(asset);if(inline)return {status:'ready',markdown:inline,promise:Promise.resolve({status:'ready',markdown:inline})};
+    const key=opportunityMarkdownAssetKey(asset);if(!key)return {status:'error',markdown:'',error:'未找到 Markdown 文件地址。',promise:Promise.resolve({status:'error',markdown:''})};
+    if(options.retry) opportunityMarkdownPreviewCache.delete(key);
+    let entry=opportunityMarkdownPreviewCache.get(key);if(entry)return entry;
+    const url=String(asset?.url || asset?.relative_path || '').trim();
+    entry={status:'loading',markdown:'',error:'',promise:null};opportunityMarkdownPreviewCache.set(key,entry);
+    entry.promise=(async()=>{
+        if(!url.startsWith('/')) throw new Error('仅支持读取本机导入的 Markdown 素材。');
+        const response=await fetch(url,{headers:{Range:`bytes=0-${OPPORTUNITY_MARKDOWN_PREVIEW_MAX_BYTES-1}`},credentials:'same-origin',cache:'force-cache'});
+        const markdown=await readOpportunityMarkdownPreviewResponse(response);
+        entry.status='ready';entry.markdown=markdown || '（Markdown 文件为空）';return entry;
+    })().catch(error=>{entry.status='error';entry.error=error?.message || String(error);return entry;}).finally(()=>{requestAnimationFrame(()=>refreshOpportunityMarkdownPreviewNodes(key));});
+    return entry;
+}
+function opportunityMarkdownReaderState(asset, options={}){
+    const inline=opportunityMarkdownAssetFullInlineContent(asset);if(inline)return {status:'ready',markdown:inline,promise:Promise.resolve({status:'ready',markdown:inline})};
+    const key=opportunityMarkdownAssetKey(asset);if(!key)return {status:'error',markdown:'',error:'未找到 Markdown 文件地址。',promise:Promise.resolve({status:'error',markdown:''})};
+    if(options.retry) opportunityMarkdownReaderCache.delete(key);
+    let entry=opportunityMarkdownReaderCache.get(key);if(entry)return entry;
+    const url=String(asset?.url || asset?.relative_path || '').trim();
+    entry={status:'loading',markdown:'',error:'',promise:null};opportunityMarkdownReaderCache.set(key,entry);
+    entry.promise=(async()=>{
+        if(!url.startsWith('/')) throw new Error('仅支持读取本机导入的 Markdown 素材。');
+        const response=await fetch(url,{credentials:'same-origin',cache:'force-cache'});
+        if(!response.ok) throw new Error(`读取 Markdown 失败（${response.status}）`);
+        entry.status='ready';entry.markdown=(await response.text()).replace(/^\uFEFF/,'') || '（Markdown 文件为空）';return entry;
+    })().catch(error=>{entry.status='error';entry.error=error?.message || String(error);return entry;});
+    return entry;
 }
 function appendOpportunityMarkdownInline(target, value){
     const text=String(value || '');const token=/(`[^`]+`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|\*([^*]+)\*|_([^_]+)_)/g;let cursor=0;let match;
@@ -6348,9 +6899,19 @@ function renderOpportunityMarkdownChart(spec,target){const figure=document.creat
         const paragraph=[];while(index<lines.length && lines[index].trim() && (index===0 || !opportunityMarkdownBlockStart(lines[index]))){paragraph.push(lines[index].trim());index+=1;}if(!paragraph.length){paragraph.push(line.trim());index+=1;}const p=document.createElement('p');appendInline(p,paragraph.join(' '));target.appendChild(p);
     }
 }
+function renderOpportunityMarkdownPreview(markdown, target){renderOpportunityMarkdownRichText(markdown,target);}
+function openOpportunityMarkdownReader(titleText, markdown, hintText){
+    document.getElementById('opportunityResultReader')?.remove();const reader=document.createElement('aside');reader.id='opportunityResultReader';reader.className='opportunity-result-reader';reader.setAttribute('role','dialog');reader.setAttribute('aria-modal','false');const header=document.createElement('header');const copy=document.createElement('div');const title=document.createElement('h2');title.textContent=titleText || 'Markdown 阅读';const hint=document.createElement('p');hint.textContent=hintText || 'Markdown 已转换为富文本；原始文件不会被修改。';copy.append(title,hint);const close=document.createElement('button');close.type='button';close.title='关闭阅读';close.setAttribute('aria-label','关闭阅读');close.innerHTML='<i data-lucide="x" class="w-5 h-5"></i>';header.append(copy,close);const content=document.createElement('article');content.className='opportunity-result-reader-content';renderOpportunityMarkdownRichText(markdown || '',content);reader.append(header,content);const dismiss=()=>{window.removeEventListener('keydown',onKey);reader.remove();};const onKey=event=>{if(event.key==='Escape')dismiss();};close.addEventListener('click',dismiss);window.addEventListener('keydown',onKey);document.body.appendChild(reader);refreshIcons();
+}
 function openOpportunityResultReader(result){
-    if(opportunityNodeKind(result)!=='result')return;document.getElementById('opportunityResultReader')?.remove();const reader=document.createElement('aside');reader.id='opportunityResultReader';reader.className='opportunity-result-reader';reader.setAttribute('role','dialog');reader.setAttribute('aria-modal','false');const header=document.createElement('header');const copy=document.createElement('div');const title=document.createElement('h2');title.textContent=result.title || '输出素材阅读';const hint=document.createElement('p');hint.textContent='Markdown 已转换为富文本；原始结果正文不会被修改。';copy.append(title,hint);const close=document.createElement('button');close.type='button';close.title='关闭阅读';close.setAttribute('aria-label','关闭阅读');close.innerHTML='<i data-lucide="x" class="w-5 h-5"></i>';header.append(copy,close);const content=document.createElement('article');content.className='opportunity-result-reader-content';renderOpportunityMarkdownRichText(result.data?.content || '',content);reader.append(header,content);const dismiss=()=>{window.removeEventListener('keydown',onKey);reader.remove();};const onKey=event=>{if(event.key==='Escape')dismiss();};close.addEventListener('click',dismiss);window.addEventListener('keydown',onKey);document.body.appendChild(reader);refreshIcons();
-}function addOpportunityAssetToGroup(asset){
+    if(opportunityNodeKind(result)!=='result')return;openOpportunityMarkdownReader(result.title || '输出素材阅读',result.data?.content || '','Markdown 已转换为富文本；原始结果正文不会被修改。');
+}
+function openOpportunityMarkdownAssetReader(node){
+    const asset=node?.data?.asset||{};if(opportunityNodeKind(node)!=='asset' || !isOpportunityMarkdownAsset(asset))return;
+    const open=state=>{if(state?.status==='ready'){openOpportunityMarkdownReader(node.title || asset.name || 'Markdown 素材',state.markdown || '','完整 Markdown 已转换为富文本；原始素材文件不会被修改。');}else showErrorModal(state?.error || 'Markdown 内容仍在读取中，请稍后重试。','无法打开 Markdown 素材');};
+    let state=opportunityMarkdownReaderState(asset);if(state.status==='error')state=opportunityMarkdownReaderState(asset,{retry:true});if(state.status==='ready')open(state);else {setStatus('正在读取完整 Markdown…');state.promise?.then(open);}
+}
+function addOpportunityAssetToGroup(asset){
     const groups=nodes.filter(item=>opportunityNodeKind(item)==='asset_group');if(!groups.length){const group=addOpportunityAssetGroup({x:Number(asset.x || 0)+320,y:Number(asset.y || 0)});if(group)groups.push(group);}const choice=String(window.prompt(`选择素材组（输入 ID）：\n${groups.map(group=>`${group.id}｜${group.title}`).join('\n')}`,groups[0]?.id || '') || '').trim();const group=groups.find(item=>item.id===choice);if(!group)return;group.data.memberNodeIds=[...new Set([...(group.data?.memberNodeIds || []),asset.id])];if(!connections.some(edge=>edge.from===asset.id && edge.to===group.id))connections.push(connectionRecord(asset.id,group.id));render();scheduleSave();
 }
 function opportunityProductDocumentNodes(){
@@ -9763,7 +10324,7 @@ async function exportOpportunityCurrentResult(){
     if(!isProductOpportunityWorkflow() || !canvas?.id)return;const picked=nodes.filter(item=>selected.has(item.id) && opportunityNodeKind(item)==='result');let results=picked;if(!results.length){const instanceId=workflowInstanceForSelection();results=nodes.filter(item=>opportunityNodeKind(item)==='result' && item.data?.current!==false && (!instanceId || item.data?.workflowInstanceId===instanceId));}if(!results.length){showErrorModal('请先选择输出素材卡，或在工作流运行完成后选择其中任一节点。','没有可导出的结果');return;}const format=opportunityExportFormat();if(!format)return;const title=String(window.prompt('导出文件名称',results.length===1?(results[0].title || '节点输出素材'):'工作流结果') || '').trim() || '产品机会结果';try{const response=await fetch(`/api/opportunity/workspaces/${encodeURIComponent(canvas.id)}/documents/export`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,format,document:{markdown:opportunityExportMarkdown(results)}})});const payload=await response.json().catch(()=>({}));if(!response.ok)throw new Error(payload?.detail || '导出失败。');const link=document.createElement('a');link.href=payload.url;link.download='';link.style.display='none';document.body.appendChild(link);link.click();link.remove();}catch(error){showErrorModal(error?.message || String(error),'结果导出失败');}
 }
 function removeOpportunityV11Chrome(){
-    document.body.classList.remove('product-opportunity-workflow');document.getElementById('opportunityV11Sidebar')?.remove();document.getElementById('opportunityV11Status')?.remove();document.getElementById('opportunityResultReader')?.remove();canvasInteractionModeToggle=null;
+    document.body.classList.remove('product-opportunity-workflow');document.getElementById('opportunityV11Sidebar')?.remove();document.getElementById('opportunityV11Status')?.remove();document.getElementById('opportunityResultReader')?.remove();document.getElementById('opportunityTmallPreview')?.remove();canvasInteractionModeToggle=null;
     try{window.parent?.postMessage({type:'product-opportunity-context',active:false},'*');}catch(_){ }
 }
 function opportunityFocusNode(id){
@@ -9791,7 +10352,32 @@ function applyOpportunityWorkbenchPosition(sidebar){if(!sidebar)return;const sav
 function saveOpportunityWorkbenchPosition(sidebar){if(!sidebar)return;const rect=sidebar.getBoundingClientRect();const next=clampOpportunityWorkbenchPosition(rect.left,rect.top,sidebar);sidebar.style.left=`${next.left}px`;sidebar.style.top=`${next.top}px`;try{localStorage.setItem(opportunityWorkbenchPositionKey(),JSON.stringify(next));}catch(_){}}
 function bindOpportunityWorkbenchDrag(sidebar){if(!sidebar || sidebar.dataset.dragBound==='1')return;sidebar.dataset.dragBound='1';sidebar.addEventListener('pointerdown',event=>{if(event.button!==0 || !event.target.closest('[data-opportunity-workbench-drag]'))return;const rect=sidebar.getBoundingClientRect();const offsetX=event.clientX-rect.left;const offsetY=event.clientY-rect.top;const onMove=moveEvent=>{const next=clampOpportunityWorkbenchPosition(moveEvent.clientX-offsetX,moveEvent.clientY-offsetY,sidebar);sidebar.style.left=`${next.left}px`;sidebar.style.top=`${next.top}px`;};const onUp=()=>{document.removeEventListener('pointermove',onMove);document.removeEventListener('pointerup',onUp);saveOpportunityWorkbenchPosition(sidebar);};document.addEventListener('pointermove',onMove);document.addEventListener('pointerup',onUp,{once:true});event.preventDefault();});}
 function renderOpportunityWorkbenchHeader(sidebar){const header=document.createElement('div');header.className='opportunity-v11-sidebar-header';header.dataset.opportunityWorkbenchDrag='1';const heading=document.createElement('strong');heading.textContent='产品机会工作台';const drag=document.createElement('span');drag.className='opportunity-v11-sidebar-drag';const icon=document.createElement('i');icon.setAttribute('data-lucide','grip-vertical');icon.className='w-4 h-4';const text=document.createElement('span');text.textContent='拖动';drag.append(icon,text);header.append(heading,drag);sidebar.appendChild(header);}
-function syncOpportunityV11Chrome(){
+let opportunityTmallPreviewState={skuCode:'',mainIndex:0};
+function previewElement(tag, className, value=''){const el=document.createElement(tag);if(className)el.className=className;if(value!==undefined&&value!==null&&value!=='')el.textContent=String(value);return el;}
+function productProfileTaskNodes(profile){
+    const profileId=String(profile?.data?.productProfileId || 'product-profile-current');
+    return nodes.filter(node=>opportunityNodeKind(node)==='image_task'&&String(node.data?.productProfileId||'')===profileId);
+}
+function previewApprovedImage(task){return opportunityConfirmedUrls(task)[0] || '';}
+function renderOpportunityTmallPreview(){
+    if(!isProductOpportunityWorkflow()){document.getElementById('opportunityTmallPreview')?.remove();return;}
+    let panel=document.getElementById('opportunityTmallPreview');if(!panel){panel=document.createElement('aside');panel.id='opportunityTmallPreview';panel.className='opportunity-tmall-preview';panel.addEventListener('pointerdown',event=>event.stopPropagation());document.body.appendChild(panel);}
+    panel.replaceChildren();const profile=opportunityProductProfileNode();const data=profile?.data||{};const basic=data.basic||{};const specs=data.specs||{};
+    const header=previewElement('header','opportunity-tmall-preview-header');const title=previewElement('strong','', '天猫商品页预览');const subtitle=previewElement('small','',profile?'仅展示人工“通过”的图片版本':'请先创建商品档案');header.append(title,subtitle);panel.appendChild(header);
+    if(!profile){panel.appendChild(previewElement('p','opportunity-tmall-preview-empty','当前画布还没有标准商品档案。可在左侧工作台点击“商品档案”创建。'));return;}
+    const tasks=productProfileTaskNodes(profile);const mainTasks=tasks.filter(task=>task.data?.taskType==='main_square').sort((a,b)=>Number(a.data?.sequence||0)-Number(b.data?.sequence||0));const skuTasks=tasks.filter(task=>task.data?.taskType==='sku');const detailTasks=tasks.filter(task=>task.data?.taskType==='detail').sort((a,b)=>Number(a.data?.sequence||0)-Number(b.data?.sequence||0));
+    const skus=Array.isArray(data.skus)?data.skus:[];const activeSku=skus.find(item=>String(item.code||item.name||'')===opportunityTmallPreviewState.skuCode)||skus[0]||null;if(activeSku&&!opportunityTmallPreviewState.skuCode)opportunityTmallPreviewState.skuCode=String(activeSku.code||activeSku.name||'');
+    const info=previewElement('section','opportunity-tmall-preview-product');info.append(previewElement('b','',basic.productName||'未填写产品名称'),previewElement('span','',`${basic.brand||'未填写品牌'} · ${basic.category||'未填写类目'}`));if(activeSku?.price)info.appendChild(previewElement('em','',`¥ ${activeSku.price}`));else if(specs.packageSpec)info.appendChild(previewElement('small','',specs.packageSpec));panel.appendChild(info);
+    const gallery=previewElement('section','opportunity-tmall-preview-gallery');const mainImages=mainTasks.map(task=>({task,url:previewApprovedImage(task)})).filter(item=>item.url);const fallbackSkuTask=activeSku?skuTasks.find(task=>String(task.data?.skuCode||'')===String(activeSku.code||activeSku.name||'')):null;const display=mainImages[opportunityTmallPreviewState.mainIndex]||mainImages[0]||{url:previewApprovedImage(fallbackSkuTask)};
+    if(display?.url){const image=document.createElement('img');image.src=display.url;image.alt='已通过主图';gallery.appendChild(image);if(mainImages.length>1){const thumbs=previewElement('div','opportunity-tmall-preview-thumbs');mainImages.forEach((item,index)=>{const btn=previewElement('button',index===opportunityTmallPreviewState.mainIndex?'active':'',String(index+1));btn.type='button';btn.onclick=()=>{opportunityTmallPreviewState.mainIndex=index;renderOpportunityTmallPreview();};thumbs.appendChild(btn);});gallery.appendChild(thumbs);}}else gallery.appendChild(previewElement('p','opportunity-tmall-preview-empty','主图暂无通过版本'));
+    panel.appendChild(gallery);
+    const skuSection=previewElement('section','opportunity-tmall-preview-skus');skuSection.appendChild(previewElement('b','', 'SKU 选择'));
+    if(skus.length){const options=previewElement('div','opportunity-tmall-preview-options');skus.forEach(sku=>{const code=String(sku.code||sku.name||'未命名SKU');const btn=previewElement('button',code===opportunityTmallPreviewState.skuCode?'active':'',sku.name||sku.code||'SKU');btn.type='button';btn.title=[sku.code,sku.spec,sku.price?`¥ ${sku.price}`:''].filter(Boolean).join(' · ');btn.onclick=()=>{opportunityTmallPreviewState.skuCode=code;opportunityTmallPreviewState.mainIndex=0;renderOpportunityTmallPreview();};options.appendChild(btn);});skuSection.appendChild(options);}else skuSection.appendChild(previewElement('small','', '暂未配置 SKU'));
+    panel.appendChild(skuSection);
+    const detail=previewElement('section','opportunity-tmall-preview-detail');detail.appendChild(previewElement('b','', '详情页长图'));
+    const detailImages=detailTasks.map(task=>({task,url:previewApprovedImage(task)})).filter(item=>item.url);if(detailImages.length){detailImages.forEach(item=>{const image=document.createElement('img');image.src=item.url;image.alt=item.task.title||'详情图';detail.appendChild(image);});}else detail.appendChild(previewElement('p','opportunity-tmall-preview-empty','详情图暂无通过版本'));
+    panel.appendChild(detail);
+}function syncOpportunityV11Chrome(){
     if(!isProductOpportunityWorkflow()){removeOpportunityV11Chrome();applyCanvasToolbarLayout();return;}
     document.body.classList.add('product-opportunity-workflow');
     // 当前节点提示与全局状态面板暂时关闭，避免覆盖素材库和画布操作。
@@ -9800,6 +10386,7 @@ function syncOpportunityV11Chrome(){
     const interactionButton=document.createElement('button');interactionButton.id='canvasInteractionModeToggle';interactionButton.className='opportunity-workbench-interaction';interactionButton.type='button';interactionButton.addEventListener('mousedown',event=>event.stopPropagation());interactionButton.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();toggleCanvasInteractionMode();});sidebar.appendChild(interactionButton);canvasInteractionModeToggle=interactionButton;
     const toolShelf=document.createElement('div');toolShelf.id='opportunityToolShelf';toolShelf.className='opportunity-toolbar-tool-shelf';toolShelf.dataset.toolbarLayoutZone='opportunity';sidebar.appendChild(toolShelf);bindCanvasToolbarLayoutDropZone(toolShelf,'opportunity');
     const actions=[
+        ['商品档案','clipboard-list',()=>ensureOpportunityV12Profile({focus:true})],
         ['保存选中为工作流','save',()=>void saveOpportunitySelectionAsWorkflow()],
         ['一键运行工作流','play',()=>void runSelectedOpportunityWorkflow()],
         ['导出当前结果','file-down',()=>void exportOpportunityCurrentResult()],
@@ -9811,6 +10398,7 @@ function syncOpportunityV11Chrome(){
     if(!isProductOpportunityWorkflow())return;const input=document.createElement('input');input.type='file';input.multiple=true;input.accept='.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.avif,.heic,.heif,.pdf,.doc,.docx,.xls,.xlsx,.xlsm,.csv,.txt,.md,.markdown,.json';input.style.display='none';document.body.appendChild(input);input.onchange=async()=>{try{await importOpportunityFiles([...input.files],defaultPoint(-160,-80));}catch(error){showErrorModal(error?.message || String(error),'素材导入失败');}finally{input.remove();}};input.click();
 }
 function render(){
+    const profileSuggestionsChanged=isProductOpportunityWorkflow() && syncProductProfileSourceSuggestions();
     const outputScrolls = captureOutputScrolls();
     const mediaStates = captureMediaPlaybackStates();
     const reusableMediaNodes = new Map();
@@ -9823,6 +10411,7 @@ function render(){
         if(!reusableMediaNodes.has(child.dataset?.id)) child.remove();
     });
     nodes.forEach(node => {
+        if(opportunityAssetCollapsedInFolderGroup(node)) return;
         // 单个节点渲染异常不能中断整个循环，否则它后面的节点（含新建节点，通常排在末尾）都不会被
         // 追加进 DOM，连带这些节点的连线也会因找不到 DOM 而画到 (0,0) 变成“消失”。
         try {
@@ -9842,12 +10431,14 @@ function render(){
     refreshGeometry();
     refreshGeometryAfterLayout();
     syncOpportunityV11Chrome();
+    renderOpportunityTmallPreview();
     syncSaimaWorkflowControls();
     refreshIcons();
     bindCanvasPreviewImageFallbacks(nodesEl);
     syncCanvasSelectedImageResolution(nodesEl);
     measureCanvasOriginalImageNodes(nodesEl);
     refreshOutputTimer();
+    if(profileSuggestionsChanged) scheduleSave();
 }
 function refreshNodes(ids=[]){
     const uniqueIds = [...new Set((ids || []).filter(Boolean))];
@@ -10214,12 +10805,13 @@ function renderNode(node){
     }
     if(isOpportunityNode(node) && window.ProductOpportunityWorkflow?.renderNodeBody){
         body.appendChild(window.ProductOpportunityWorkflow.renderNodeBody(node, {
-            onChange:() => { scheduleSave(); scheduleGeneratorInputSync(); },
+            onChange:(current) => { scheduleSave(); scheduleGeneratorInputSync(); if(opportunityNodeKind(current)==='product_profile') renderOpportunityTmallPreview(); },
             validateContext:opportunityConfirmationContextIssue,
             onConfirm:() => { render(); scheduleSave(); },
             onBlocked:(_node, message) => { render(); scheduleSave(); showErrorModal(message, '无法确认该节点'); },
             onCreateTaskGroup:createOpportunityTaskGroupFromVisual,
             onCreateTasks:createOpportunityTaskCards,
+            onAddImageTask:addOpportunityImageTaskFromGroup,
             onManageTaskOrder:openOpportunityTaskOrderManager,
             onRunCandidates:runOpportunityCandidates,
             onApplyCandidate:applyOpportunityCandidate,
@@ -10234,11 +10826,18 @@ function renderNode(node){
             onReviewImage:reviewOpportunityImage,
             onCreateProcessor:(source)=>void openOpportunityProcessorPicker(source,{x:Number(source.x || 0)+440,y:Number(source.y || 0)}),
             onAddToGroup:addOpportunityAssetToGroup,
+            onToggleFolderGroup:toggleOpportunityFolderGroup,
+            onExtractProfileSources:(profile)=>void extractProductProfileSourceSuggestions(profile).then(summary=>{if(summary.errors?.length){showErrorModal(summary.errors.join('\n'),'Markdown 素材读取失败');return;}if(summary.changed){render();scheduleSave();setStatus(`已读取接入素材，生成 ${summary.suggestionCount||0} 条待确认字段建议。`);}else showErrorModal('尚未发现可读取的新接入素材。请先把素材卡或输出素材卡连到商品档案卡。','没有新增素材');}).catch(error=>showErrorModal(error?.message||String(error),'读取接入素材失败')),
+            onSyncProfileTasks:(profile)=>{const created=syncProductProfileTaskZone(profile);showErrorModal(created.length?'已补齐缺失的类别任务卡；未自动创建图片任务。':'类别任务区已同步；图片任务请在主图、SKU 图或详情图任务卡中按需逐张新建。','商品任务区已同步');},
+            onRefresh:()=>{render();scheduleSave();},
             onRunProcessor:(current)=>void runOpportunityProcessor(current),
             onSelectTemplate:(current)=>void openOpportunityProcessorPicker(null,{x:Number(current.x || 0),y:Number(current.y || 0)}).then(created=>{if(created){Object.assign(current.data,created.data);current.title=created.title;nodes=nodes.filter(item=>item.id!==created.id);connections=connections.filter(edge=>edge.from!==created.id && edge.to!==created.id);render();scheduleSave();}}),
             onSaveAsTemplate:(current)=>void saveOpportunityProcessorAsTemplate(current).catch(error=>showErrorModal(error?.message || String(error),'保存节点模板失败')),
             onSetCurrentResult:setOpportunityCurrentResult,
             onPromoteResult:promoteOpportunityResult,
+            getMarkdownPreview:opportunityMarkdownPreviewState,
+            renderMarkdownPreview:renderOpportunityMarkdownPreview,
+            onOpenMarkdownAssetReader:openOpportunityMarkdownAssetReader,
             onOpenResultReader:openOpportunityResultReader
         }));
     } else if(isSaimaManualNode(node) && window.SaimaManualWorkflow?.renderNodeBody){
@@ -16877,6 +17476,7 @@ function opportunityResultHasDownstream(nodeId){return isProductOpportunityWorkf
 function deleteNode(id, event){
     event?.stopPropagation();
     const deletingNode=nodes.find(n => n.id === id);
+    if(opportunityNodeKind(deletingNode)==='product_profile'){showErrorModal('标准商品档案是当前产品机会画布的唯一基础卡。请保留该卡并编辑内容；若需要重建，请新建产品机会画布。','不能删除商品档案');return;}
     if(opportunityNodeKind(deletingNode)==='result' && opportunityResultHasDownstream(id)){
         showErrorModal('该旧输出素材卡仍被下游节点引用。请先手动断开或改连所有下游连接后再删除。','无法删除被引用的输出素材卡');
         return;
@@ -18736,7 +19336,7 @@ function isCopyableCanvasCard(node){
     if(!node) return false;
     if(isProductOpportunityWorkflow()){
         const role = opportunityCanvasCardRole(node);
-        return role === 'material' || role === 'node';
+        return opportunityNodeKind(node)!=='product_profile' && (role === 'material' || role === 'node');
     }
     return !['group', 'promptGroup'].includes(node.type);
 }
@@ -19989,10 +20589,10 @@ board.addEventListener('dragover', e => {
         dropOverlay.classList.remove('active');
         return;
     }
-    if(isProductOpportunityWorkflow() && opportunityFilesFromDataTransfer(e.dataTransfer).length){
+    if(isProductOpportunityWorkflow() && opportunityDropHasFiles(e.dataTransfer)){
         e.preventDefault();
         e.dataTransfer.dropEffect = 'copy';
-        dropOverlay.textContent = '导入本地文件到当前项目';
+        dropOverlay.textContent = opportunityDropIncludesDirectory(e.dataTransfer) ? '导入文件夹为素材组' : '导入本地文件到当前项目';
         dropOverlay.classList.add('active');
         return;
     }    if(isSaimaManualWorkflow() && window.SaimaManualWorkflow?.hasSupportedDrop?.(e.dataTransfer)){
@@ -20043,8 +20643,8 @@ board.addEventListener('drop', async e => {
         internalDrag = false;
         return;
     }
-    if(isProductOpportunityWorkflow() && opportunityFilesFromDataTransfer(e.dataTransfer).length){
-        try { await importOpportunityFiles(opportunityFilesFromDataTransfer(e.dataTransfer), screenToWorld(e.clientX, e.clientY)); }
+    if(isProductOpportunityWorkflow() && opportunityDropHasFiles(e.dataTransfer)){
+        try { await importOpportunityDataTransfer(e.dataTransfer, screenToWorld(e.clientX, e.clientY)); }
         catch(error) { setStatus('Ready'); showErrorModal(error?.message || String(error), '素材导入失败'); }
         return;
     }    if(isSaimaManualWorkflow() && window.SaimaManualWorkflow?.hasSupportedDrop?.(e.dataTransfer)){
