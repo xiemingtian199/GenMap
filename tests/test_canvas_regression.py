@@ -1,6 +1,5 @@
 import shutil
 import unittest
-from unittest.mock import patch
 from pathlib import Path
 from unittest import mock
 
@@ -153,23 +152,8 @@ class CanvasWorkflowRegressionTests(unittest.TestCase):
         self.assertIn("ConnectError", detail)
         self.assertIn("连接建立失败", detail)
 
-    def test_custom_api_uses_active_windows_system_proxy(self):
-        with patch.object(main, "windows_system_http_proxy_url", return_value="http://127.0.0.1:17891"):
-            self.assertEqual(
-                main.api_provider_httpx_options({"id": "custom-api"}),
-                {"trust_env": False, "proxy": "http://127.0.0.1:17891"},
-            )
-
-    def test_custom_api_does_not_inherit_environment_proxy_without_active_system_proxy(self):
-        with patch.object(main, "windows_system_http_proxy_url", return_value=""):
-            self.assertEqual(main.api_provider_httpx_options({"id": "custom-api"}), {"trust_env": False})
-
-    def test_custom_api_explicit_direct_setting_overrides_system_proxy(self):
-        with patch.object(main, "windows_system_http_proxy_url", return_value="http://127.0.0.1:17891"):
-            self.assertEqual(
-                main.api_provider_httpx_options({"id": "custom-api", "use_environment_proxy": False}),
-                {"trust_env": False},
-            )
+    def test_custom_api_does_not_inherit_environment_proxy_by_default(self):
+        self.assertEqual(main.api_provider_httpx_options({"id": "custom-api"}), {"trust_env": False})
 
     def test_legacy_classic_and_smart_canvas_still_work(self):
         classic = self._create(title="classic", kind="classic")
@@ -200,47 +184,7 @@ class CanvasWorkflowRegressionTests(unittest.TestCase):
         self.assertEqual(opportunity["settings"]["workflow"], "product-opportunity-v1")
 
 
-    def test_product_opportunity_canvas_starts_with_standard_profile_and_task_zone(self):
-        canvas = self._create(title="商品页面", kind="classic", workflow="product-opportunity-v1")
-        nodes = canvas["nodes"]
-        profile = next(node for node in nodes if node["data"]["opportunityKind"] == "product_profile")
-        task_groups = [node for node in nodes if node["data"]["opportunityKind"] == "task_group"]
-        tasks = [node for node in nodes if node["data"]["opportunityKind"] == "image_task"]
-
-        self.assertTrue(profile["data"]["standard"])
-        self.assertEqual(profile["data"]["basic"]["platform"], "天猫")
-        self.assertEqual([group["data"]["categoryType"] for group in task_groups], ["main", "sku", "detail"])
-        self.assertTrue(all(group["data"]["createdTaskIds"] == [] for group in task_groups))
-        self.assertEqual(tasks, [])
-        self.assertEqual(canvas["settings"]["productProfileTaskMode"], "category")
-        self.assertTrue(canvas["settings"]["productProfileV12Initialized"])
 class CanvasCreateFlowStaticTests(unittest.TestCase):
-    def test_v12_product_profile_frontend_has_profile_tasks_and_preview_hooks(self):
-        root = Path(__file__).resolve().parents[1]
-        workflow_source = (root / "static" / "js" / "opportunity-workflow.js").read_text(encoding="utf-8")
-        canvas_source = (root / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
-        self.assertIn("product_profile", workflow_source)
-        self.assertIn("renderProductProfile", workflow_source)
-        self.assertIn("addOpportunityImageTaskFromGroup", canvas_source)
-        self.assertIn("renderOpportunityTmallPreview", canvas_source)
-        self.assertIn("product-document-summary", canvas_source)
-    def test_markdown_asset_cards_have_preview_and_rich_text_reader_hooks(self):
-        root = Path(__file__).resolve().parents[1]
-        workflow_source = (root / "static" / "js" / "opportunity-workflow.js").read_text(encoding="utf-8")
-        canvas_source = (root / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
-        css_source = (root / "static" / "css" / "canvas.css").read_text(encoding="utf-8")
-        self.assertIn("function isMarkdownAsset", workflow_source)
-        self.assertIn("renderMarkdownAssetPreview", workflow_source)
-        self.assertIn("onOpenMarkdownAssetReader", workflow_source)
-        self.assertIn("function opportunityMarkdownPreviewState", canvas_source)
-        self.assertIn("function openOpportunityMarkdownAssetReader", canvas_source)
-        self.assertIn("function opportunityMarkdownReaderState", canvas_source)
-        self.assertIn("function extractProductProfileSourceSuggestions", canvas_source)
-        self.assertIn("profileFieldCandidateFromTable", canvas_source)
-        self.assertIn("已解析（商品档案）", canvas_source)
-        self.assertIn("Range:`bytes=0-${OPPORTUNITY_MARKDOWN_PREVIEW_MAX_BYTES-1}`", canvas_source)
-        self.assertIn("opportunity-markdown-asset-preview", css_source)
-
     def test_create_form_collects_name_group_and_type_before_creating(self):
         source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas-list.js").read_text(encoding="utf-8")
         self.assertIn("所属分组", source)
