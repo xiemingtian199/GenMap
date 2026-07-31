@@ -21,7 +21,7 @@
     <script src="/static/js/theme.js?v=2026.07.17.1784611696"></script>
     <script src="/static/js/touch-mouse.js?v=2026.07.17.1784611696"></script>
     <script src="/static/js/i18n.js?v=2026.07.17.1784886838"></script>
-    <link rel="stylesheet" href="/static/css/canvas.css?v=2026.07.17.1785120947&ui=20260727.4">
+    <link rel="stylesheet" href="/static/css/canvas.css?v=2026.07.17.1785381006&ui=20260727.4">
     <link rel="stylesheet" href="/static/css/saima-workflow.css?v=2026.07.17.1784721833">
     <link rel="stylesheet" href="/static/css/saima-manual-workflow.css?v=2026.07.17.1784770196">
     <link rel="stylesheet" href="/static/css/image-annotation-editor.css?v=2026.07.17.1784635854">
@@ -45,6 +45,7 @@
                     <button class="tool-btn" data-canvas-tool-card="prompt" onclick="addPromptNode()"><i data-lucide="text-cursor-input" class="w-4 h-4"></i><span data-i18n="canvas.prompt">提示词</span></button>
                     <button class="tool-btn" data-canvas-tool-card="loop" onclick="addLoopNode()"><i data-lucide="repeat-2" class="w-4 h-4"></i><span data-i18n="canvas.loop">循环</span></button>
                     <button class="tool-btn" data-canvas-tool-card="llm" onclick="addLLMNode()"><i data-lucide="message-square-text" class="w-4 h-4"></i>LLM</button>
+                    <button class="tool-btn" data-canvas-tool-card="hermes-agent" onclick="addHermesAgentNode()"><i data-lucide="briefcase-business" class="w-4 h-4"></i><span>Hermes</span></button>
                     <button class="tool-btn" data-canvas-tool-card="generator" onclick="addGeneratorNode()"><i data-lucide="wand-sparkles" class="w-4 h-4"></i><span data-i18n="canvas.apiGenerate">API生成</span></button>
                     <button class="tool-btn" data-canvas-tool-card="msgen" onclick="addMsGenNode()"><i data-lucide="cloud-lightning" class="w-4 h-4"></i><span data-i18n="canvas.msGenerate">MS生成</span></button>
                     <button class="tool-btn" data-canvas-tool-card="video" onclick="addVideoNode()"><i data-lucide="clapperboard" class="w-4 h-4"></i><span data-i18n="canvas.videoGenerate">视频生成</span></button>
@@ -72,6 +73,7 @@
                 <button class="menu-btn" onclick="menuAdd('prompt')"><i data-lucide="text-cursor-input" class="w-4 h-4"></i><span data-i18n="canvas.prompt">提示词</span></button>
                 <button class="menu-btn" onclick="menuAdd('loop')"><i data-lucide="repeat-2" class="w-4 h-4"></i><span data-i18n="canvas.loopNode">循环节点</span></button>
                 <button class="menu-btn" onclick="menuAdd('llm')"><i data-lucide="message-square-text" class="w-4 h-4"></i><span data-i18n="canvas.llmNode">LLM 节点</span></button>
+                <button class="menu-btn" onclick="menuAdd('hermes-agent')"><i data-lucide="briefcase-business" class="w-4 h-4"></i><span>Hermes</span></button>
                 <button class="menu-btn" onclick="menuAdd('videoAnalysis')"><i data-lucide="scan-video" class="w-4 h-4"></i><span>视频拆解</span></button>
                 <button class="menu-btn opportunity-create-only" onclick="menuAdd('opportunity-text')"><i data-lucide="notebook-pen" class="w-4 h-4"></i><span>文字素材</span></button>
                 <button class="menu-btn opportunity-create-only" onclick="menuAdd('opportunity-processor')"><i data-lucide="git-fork" class="w-4 h-4"></i><span>处理节点</span></button>
@@ -117,6 +119,7 @@
                 </div>
                 <div id="canvasAssetDropZone" class="canvas-asset-drop">拖入图片或输出保存到当前分组</div>
                 <div id="canvasAssetGrid" class="canvas-asset-grid"></div>
+                <div id="canvasGeneratedAssetSaveBar" class="canvas-generated-asset-save" hidden></div>
             </aside>
             <aside id="workflowTransferModal" class="workflow-transfer-panel">
                 <div class="workflow-transfer-head">
@@ -240,7 +243,7 @@
                         <div id="imageEditTitle" class="image-edit-title" data-i18n="canvas.editImage">编辑图片</div>
                         <div id="imageEditSub" class="image-edit-sub" data-i18n="canvas.editImageSub">选择裁剪、遮罩或画笔模式</div>
                     </div>
-                    <div class="image-edit-mode">
+                    <div id="imageEditModeTabs" class="image-edit-mode">
                         <button type="button" data-image-edit-mode="preview" class="active"><i data-lucide="eye" class="w-3.5 h-3.5"></i><span data-i18n="canvas.modePreview">预览</span></button>
                         <button type="button" data-image-edit-mode="crop"><i data-lucide="crop" class="w-3.5 h-3.5"></i><span data-i18n="canvas.modeCrop">裁剪</span></button>
                         <button type="button" data-image-edit-mode="outpaint"><i data-lucide="expand" class="w-3.5 h-3.5"></i><span data-i18n="canvas.modeOutpaint">扩展</span></button>
@@ -292,7 +295,7 @@
                 </div>
                 <div id="imageGridTools" class="image-edit-tools">
                     <button id="gridCustomToggle" class="image-edit-btn secondary" type="button" onclick="toggleGridCustomMode()" data-i18n="canvas.gridCustom" data-i18n-title="canvas.gridCustomTitle" title="自由放置切割线">自定义</button>
-                    <div class="grid-preset-row">
+                    <div id="gridPresetRow" class="grid-preset-row">
                         <span class="image-edit-sub" data-i18n="canvas.gridPresets">预设</span>
                         <button class="grid-preset-btn" type="button" onclick="applyGridPreset(1, 2)">1×2</button>
                         <button class="grid-preset-btn" type="button" onclick="applyGridPreset(2, 1)">2×1</button>
@@ -311,7 +314,8 @@
                         <button id="gridUndoBtn" class="image-edit-btn secondary" type="button" onclick="undoGridCustomLine()" data-i18n-title="canvas.gridUndo" title="撤销上一条线" disabled style="opacity:.4"><i data-lucide="undo-2" class="w-3.5 h-3.5"></i></button>
                         <button class="image-edit-btn secondary" type="button" onclick="clearGridCustomLines()" data-i18n-title="canvas.gridClearLines" title="清除所有自定义线"><i data-lucide="eraser" class="w-3.5 h-3.5"></i></button>
                     </div>
-                    <label class="grid-gap-control"><span data-i18n="canvas.gridGap">间隔(px)</span> <input id="gridGapSize" type="range" min="0" max="240" step="1" value="0"><span id="gridGapValue" class="grid-gap-value">0</span></label>
+                    <label id="gridGapControl" class="grid-gap-control"><span data-i18n="canvas.gridGap">间隔(px)</span> <input id="gridGapSize" type="range" min="0" max="240" step="1" value="0"><span id="gridGapValue" class="grid-gap-value">0</span></label>
+                    <span id="gridDetailSliceHint" class="image-edit-sub" style="display:none">????????????????????????????????</span>
                     <span id="gridSplitCount" class="image-edit-sub"></span>
                 </div>
                 <div id="imageEditStage" class="image-edit-stage">
@@ -369,7 +373,7 @@
     <script src="/static/js/image-annotation-editor.js?v=2026.07.17.1784685242"></script>
     <script src="/static/js/saima-workflow.js?v=2026.07.17.1784770196"></script>
     <script src="/static/js/saima-manual-workflow.js?v=2026.07.17.1784781343"></script>
-    <script src="/static/js/opportunity-workflow.js?v=2026.07.17.1784865568"></script>
-    <script src="/static/js/canvas.js?v=2026.07.17.1785124292&ui=20260727.4"></script>
+    <script src="/static/js/opportunity-workflow.js?v=2026.07.17.1785470689"></script>
+    <script src="/static/js/canvas.js?v=2026.07.31.1785590000"></script>
 </body>
 </html>

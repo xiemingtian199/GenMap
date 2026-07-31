@@ -5,6 +5,7 @@ API/*.env
 .env
 .env.*
 !.env.example
+!hermes-profiles/**/.env.template
 
 # Local workspaces, uploads, generated media, and browser/session state.
 assets/input/
@@ -22,6 +23,9 @@ data/projects.json
 data/runninghub_workflows.json
 data/shared_folders.json
 data/storage_settings.json
+data/*.stdout.log
+data/*.stderr.log
+data/hermes_agent_runs/
 
 # Legacy machine-specific environments. runtime-portable/ is the committed runtime.
 runtime/

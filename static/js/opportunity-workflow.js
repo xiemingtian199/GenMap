@@ -53,7 +53,7 @@
         if(kind === 'text_asset') return {opportunityKind:kind, label:'补充信息', tags:[], content:'', imagePrompt:''};
         if(kind === 'asset_group') return {opportunityKind:kind, tags:[], description:'', memberNodeIds:[]};
         if(kind === 'processor') return {opportunityKind:kind, templateId:'free-node', templateSnapshot:null, description:'', inputRequirements:[], prompt:'', outputRequirements:'', outputFields:[], model:'', parameters:{}, runHistory:[], currentResultId:'', gaps:[], workflowInstanceId:''};
-        if(kind === 'result') return {opportunityKind:kind, parentNodeId:'', templateSnapshot:null, inputSnapshot:{}, content:'', outputFields:{}, outputVersion:1, current:true, workflowInstanceId:''};
+        if(kind === 'result') return {opportunityKind:kind, parentNodeId:'', templateSnapshot:null, inputSnapshot:{}, content:'', htmlReportUrl:'', outputFields:{}, outputVersion:1, current:true, workflowInstanceId:''};
         if(kind === 'workflow_slot') return {opportunityKind:kind, direction:'input', slotId:'', name:'接口', description:'', allowedTypes:[], required:false, multiple:true, workflowInstanceId:''};        if(kind === 'core_hypothesis') return {
             opportunityKind:kind, hypothesisId:'', candidateSource:'系统推荐候选', productDocumentConfirmed:false,
             hypothesis:{audience:'', context:'', trigger:'', job:'', risk:'', price:'', solution:''}
@@ -109,7 +109,7 @@
             node.data.runHistory = Array.isArray(node.data.runHistory) ? node.data.runHistory : [];
             node.data.gaps = Array.isArray(node.data.gaps) ? node.data.gaps : [];
         }
-        if(kind === 'result') node.data.outputFields = node.data.outputFields && typeof node.data.outputFields === 'object' ? node.data.outputFields : {};
+        if(kind === 'result'){ node.data.htmlReportUrl = text(node.data.htmlReportUrl || ''); node.data.outputFields = node.data.outputFields && typeof node.data.outputFields === 'object' ? node.data.outputFields : {}; }
         if(kind === 'task_group') node.data.createdTaskIds = Array.isArray(node.data.createdTaskIds) ? node.data.createdTaskIds : [];
         if(kind === 'image_task') {
             node.data.configVersions = Array.isArray(node.data.configVersions) ? node.data.configVersions : [];
@@ -493,7 +493,7 @@
     }
     function renderResult(node, root, actions){
         const data=dataFor(node);root.append(chip(node),note(KIND_META.result.subtitle));titleField(root,node,actions);root.appendChild(note(`父节点：${data.parentNodeId || '—'} · 输出版本 v${Math.max(1,Number(data.outputVersion)||1)}${data.templateSnapshot?.name ? ` · ${data.templateSnapshot.name}` : ''}`, '#667085'));
-        const content=field(root,node,'结果正文','content',{multiline:true,rows:12,placeholder:'运行结果'},actions);content.title='双击在右侧阅读 Markdown 富文本';content.addEventListener('dblclick',event=>{event.preventDefault();event.stopPropagation();actions?.onOpenResultReader?.(node);});root.appendChild(note('双击结果正文，可在右侧以 Markdown 富文本阅读。','#667085'));const row=actionsRow();row.appendChild(button(data.current===false?'设为当前版本':'当前版本','primary',()=>actions?.onSetCurrentResult?.(node)));row.appendChild(button('另存为文字素材','secondary',()=>actions?.onPromoteResult?.(node)));root.appendChild(row);
+        const content=field(root,node,'结果正文','content',{multiline:true,rows:12,placeholder:'运行结果'},actions);content.title='双击在右侧阅读 Markdown 富文本';content.addEventListener('dblclick',event=>{event.preventDefault();event.stopPropagation();actions?.onOpenResultReader?.(node);});root.appendChild(note('双击结果正文，可在右侧以 Markdown 富文本阅读。','#667085'));const row=actionsRow();if(data.htmlReportUrl)row.appendChild(button('?? HTML ??','secondary',()=>actions?.onPreviewHtmlReport?.(node)));row.appendChild(button(data.current===false?'设为当前版本':'当前版本','primary',()=>actions?.onSetCurrentResult?.(node)));row.appendChild(button('另存为文字素材','secondary',()=>actions?.onPromoteResult?.(node)));root.appendChild(row);
     }    function renderWorkflowSlot(node, root, actions){
         const data=dataFor(node);root.append(chip(node),note(KIND_META.workflow_slot.subtitle));titleField(root,node,actions);root.appendChild(note(`${data.direction==='output'?'输出':'输入'}槽位 · ${data.required?'必填':'可选'}${data.multiple?' · 支持多份输入':''}`, '#155eef'));field(root,node,'接口说明','description',{multiline:true,rows:4,placeholder:'说明此接口需要什么信息'},actions);root.appendChild(note(`允许素材：${(data.allowedTypes || []).join('、') || '任意'}。通过连线填充；一键运行前会校验必填输入。`, '#667085'));
     }

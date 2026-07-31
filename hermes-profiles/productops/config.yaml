@@ -1,0 +1,18 @@
+model:
+  default: gpt-5.6-terra
+  provider: custom:hengpura
+  base_url: https://sub2api.hengpura.com/v1
+providers:
+  hengpura:
+    base_url: https://sub2api.hengpura.com/v1
+    key_env: HENGPURA_API_KEY
+    api_mode: chat_completions
+fallback_providers: []
+toolsets:
+  - hermes-cli
+agent:
+  max_turns: 150
+  gateway_timeout: 1800
+  api_max_retries: 3
+  service_tier: fast
+  reasoning_effort: medium

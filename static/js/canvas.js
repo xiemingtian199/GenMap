@@ -309,6 +309,7 @@ const canvasAssetLibrarySelect = document.getElementById('canvasAssetLibrarySele
 const canvasAssetCategorySelect = document.getElementById('canvasAssetCategorySelect');
 const canvasAssetAddCategoryBtn = document.getElementById('canvasAssetAddCategoryBtn');
 const canvasAssetDropZone = document.getElementById('canvasAssetDropZone');
+const canvasGeneratedAssetSaveBar = document.getElementById('canvasGeneratedAssetSaveBar');
 const canvasAssetGrid = document.getElementById('canvasAssetGrid');
 const canvasAssetHoverPreview = document.getElementById('canvasAssetHoverPreview');
 const workflowTransferToggle = document.getElementById('workflowTransferToggle');
@@ -535,7 +536,7 @@ function connectionRecord(fromId, toId){
 }
 function isSemanticConnection(connection){
     if(!connection) return false;
-    if(connection.channel === 'opportunity') return true;
+    if(connection.channel === 'opportunity' || connection.channel === 'asset') return true;
     if(window.SaimaWorkflow?.isSemanticConnection) return window.SaimaWorkflow.isSemanticConnection(connection);
     return connection.channel === 'saima' || connection.channel === 'semantic';
 }
@@ -587,7 +588,7 @@ const CANVAS_TOOL_CARD_MIME = 'application/x-canvas-tool-card';
 let canvasToolbarCardDrag = null;
 let canvasToolbarCardClickSuppressUntil = 0;
 const CANVAS_TOOLBAR_LAYOUT_STORAGE_KEY = 'canvas_toolbar_layout_v1';
-const CANVAS_TOOLBAR_GENERIC_TOOL_IDS = ['image','prompt','loop','llm','generator','msgen','video','rh','comfy','ltxDirector','output','group'];
+const CANVAS_TOOLBAR_GENERIC_TOOL_IDS = ['image','prompt','loop','llm','hermes-agent','generator','msgen','video','rh','comfy','ltxDirector','output','group'];
 const CANVAS_TOOLBAR_OPPORTUNITY_TOOL_IDS = ['opportunity-text'];
 const canvasToolbarToolRegistry = new Map();
 let selected = new Set();
@@ -676,6 +677,8 @@ let allCanvasGeneratedImageLibrary = {items:[], loaded:false};
 let assetManagerTab = 'assets';
 let draggedCanvasAssetCategoryId = '';
 let managerSelectedAssetIds = new Set();
+let assetManagerTargetKey = '';
+let generatedCanvasAssetTargetKey = '';
 let managerSelectedWorkflowIds = new Set();
 let managerSelectedPromptIds = new Set();
 let activeCanvasWorkflowCategoryId = '';
@@ -708,6 +711,7 @@ const EDIT_DRAW_HISTORY_MAX = 40;
 let brushTool = 'free';
 let brushLabelCounter = 1;
 let gridCustomMode = false;
+let detailSliceMode = false;
 let gridCustomLines = []; // [{type:'h'|'v', pos:0-1}] 相对图片尺寸的分数位置
 let gridCustomOrientation = 'h'; // 当前点击放置方向
 let gridCustomHistory = []; // 撤销栈：每次放线前快照
@@ -3127,6 +3131,9 @@ async function createCanvas(){
         nodes = canvas.nodes || [];
         connections = canvas.connections || [];
         canvas.settings = canvas.settings || {};
+        const hermesProfileMigrationChanged = migrateLegacyHermesProfiles();
+        const groupMaterialMembershipChanged = reconcileMaterialGroupMembership();
+        const hermesOutputMaterialChanged = ensureHermesOutputMaterialCards();
         const opportunityImageAssetsChanged = migrateOpportunityImageAssets();
         const opportunityOutputConnectionsChanged = ensureOpportunityOutputMaterialConnections();
         const opportunityModelBindingsChanged = enforceOpportunityModelBindings();
@@ -3139,7 +3146,7 @@ async function createCanvas(){
         setCanvasMode(true);
         render();
         setStatus('Saved');
-        if(saimaTemplateChanged || opportunityImageAssetsChanged || opportunityOutputConnectionsChanged || opportunityModelBindingsChanged) scheduleSave();
+        if(saimaTemplateChanged || opportunityImageAssetsChanged || opportunityOutputConnectionsChanged || opportunityModelBindingsChanged || groupMaterialMembershipChanged || hermesOutputMaterialChanged || hermesProfileMigrationChanged) scheduleSave();
         setCreateMode(false);
         await loadCanvasList(false);
         renderCanvasList();
@@ -3285,6 +3292,9 @@ async function openCanvas(id){
         nodes = canvas.nodes || [];
         connections = canvas.connections || [];
         canvas.settings = canvas.settings || {};
+        const hermesProfileMigrationChanged = migrateLegacyHermesProfiles();
+        const groupMaterialMembershipChanged = reconcileMaterialGroupMembership();
+        const hermesOutputMaterialChanged = ensureHermesOutputMaterialCards();
         const opportunityImageAssetsChanged = migrateOpportunityImageAssets();
         const opportunityOutputConnectionsChanged = ensureOpportunityOutputMaterialConnections();
         const opportunityModelBindingsChanged = enforceOpportunityModelBindings();
@@ -3304,7 +3314,7 @@ async function openCanvas(id){
         render();
         resumeCanvasImageTasks();
         resumeSaimaGenerationRuns();
-        if(saimaTemplateChanged || opportunityImageAssetsChanged || opportunityOutputConnectionsChanged || opportunityModelBindingsChanged || recoveredOpportunityRuns) scheduleSave();
+        if(saimaTemplateChanged || opportunityImageAssetsChanged || opportunityOutputConnectionsChanged || opportunityModelBindingsChanged || recoveredOpportunityRuns || groupMaterialMembershipChanged || hermesOutputMaterialChanged || hermesProfileMigrationChanged) scheduleSave();
         startCanvasRemotePolling();
         setStatus('Ready');
     } catch(e) {
@@ -3325,6 +3335,9 @@ function applyRemoteCanvasData(remote){
     let opportunityImageAssetsChanged = false;
     let opportunityOutputConnectionsChanged = false;
     let opportunityModelBindingsChanged = false;
+    let groupMaterialMembershipChanged = false;
+    let hermesOutputMaterialChanged = false;
+    let hermesProfileMigrationChanged = false;
     applyingRemoteCanvas = true;
     try {
         resetCascadeRuntimeState();
@@ -3335,6 +3348,9 @@ function applyRemoteCanvasData(remote){
         nodes = canvas.nodes || [];
         connections = canvas.connections || [];
         canvas.settings = canvas.settings || {};
+        hermesProfileMigrationChanged = migrateLegacyHermesProfiles();
+        groupMaterialMembershipChanged = reconcileMaterialGroupMembership();
+        hermesOutputMaterialChanged = ensureHermesOutputMaterialCards();
         opportunityImageAssetsChanged = migrateOpportunityImageAssets();
         opportunityOutputConnectionsChanged = ensureOpportunityOutputMaterialConnections();
         opportunityModelBindingsChanged = enforceOpportunityModelBindings();
@@ -3358,7 +3374,7 @@ function applyRemoteCanvasData(remote){
     } finally {
         applyingRemoteCanvas = false;
     }
-        if(saimaTemplateChanged || opportunityImageAssetsChanged || opportunityOutputConnectionsChanged || opportunityModelBindingsChanged) setTimeout(scheduleSave, 0);
+        if(saimaTemplateChanged || opportunityImageAssetsChanged || opportunityOutputConnectionsChanged || opportunityModelBindingsChanged || groupMaterialMembershipChanged || hermesOutputMaterialChanged || hermesProfileMigrationChanged) setTimeout(scheduleSave, 0);
 }
 function resetTransientRunState(list=nodes){
     (list || []).forEach(node => {
@@ -3707,7 +3723,8 @@ document.getElementById('imageEditStage').addEventListener('wheel', event => {
     const stage = event.currentTarget;
     const oldZoom = imageEditZoom;
     const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-    imageEditZoom = Math.max(0.15, Math.min(6.0, imageEditZoom * factor));
+    const maxZoom = detailSliceMode ? 16.0 : 6.0;
+    imageEditZoom = Math.max(0.15, Math.min(maxZoom, imageEditZoom * factor));
     // 焦点缩放：保持鼠标指向的图片位置不动
     const stageRect = stage.getBoundingClientRect();
     const mx = event.clientX - stageRect.left; // 鼠标在 stage 内偏移
@@ -3825,6 +3842,10 @@ function addLLMNode(point){
         llmOutputHeight:150,
         running:false
     });
+}
+function addHermesAgentNode(point){
+    const p = point || defaultPoint(110, 10);
+    return addNode({id:uid('hermes'), type:'hermes-agent', x:p.x, y:p.y, w:390, hermesProfile:'productops', hermesTask:'Complete the connected product information and provide audience, need, scenario, selling-point, SKU, pricing and listing-readiness recommendations in Chinese.', hermesResult:null, hermesTaskId:'', running:false});
 }
 function isVideoBreakdownNode(node){
     return node?.type === 'llm' && node.llmPreset === 'seedance_video_breakdown';
@@ -4548,12 +4569,12 @@ function linkCreateOptions(state){
                 {type:'rh', label:tr('canvas.rhGenerate'), icon:'workflow'},
                 {type:'ltxDirector', label:tr('canvas.ltxDirector'), icon:'film'},
                 {type:'video', label:tr('canvas.videoGenerateNode'), icon:'clapperboard'},
-                ...(node.type === 'output' ? [] : [{type:'llm', label:'LLM', icon:'message-square-text'}, {type:'videoAnalysis', label:'视频拆解', icon:'scan-video'}])
+                ...(node.type === 'output' ? [] : [{type:'llm', label:'LLM', icon:'message-square-text'}, {type:'hermes-agent', label:'Hermes', icon:'briefcase-business'}, {type:'videoAnalysis', label:'视频拆解', icon:'scan-video'}])
             ];
         }
         return [];
     }
-    if(CANVAS_GENERATOR_TYPES.includes(node.type) || node.type === 'llm'){
+    if(CANVAS_GENERATOR_TYPES.includes(node.type) || node.type === 'llm' || node.type === 'hermes-agent'){
         return [
             {type:'image', label:tr('canvas.imageCard'), icon:'image-plus'},
             {type:'prompt', label:tr('canvas.prompt'), icon:'text-cursor-input'},
@@ -4662,7 +4683,9 @@ function openImageNodeMenu(nodeId, clientX, clientY){
     imageNodeMenu.innerHTML = `
         ${canPreview ? `<button class="menu-btn" data-image-preview="${escapeAttr(nodeId)}"><i data-lucide="eye" class="w-4 h-4"></i><span>预览</span></button>` : ''}
         ${canEdit ? `<button class="menu-btn" data-image-edit="${escapeAttr(nodeId)}"><i data-lucide="pencil" class="w-4 h-4"></i><span>编辑</span></button>` : ''}
+        ${canEdit ? `<button class="menu-btn" data-image-detail-slice="${escapeAttr(nodeId)}"><i data-lucide="scissors" class="w-4 h-4"></i><span>\u5207\u5206\u8be6\u60c5\u957f\u56fe</span></button>` : ''}
         <button class="menu-btn" data-image-replace="${escapeAttr(nodeId)}"><i data-lucide="image-plus" class="w-4 h-4"></i><span>替换</span></button>
+        ${canEdit ? `<button class="menu-btn" data-image-save-library="${escapeAttr(nodeId)}"><i data-lucide="folder-input" class="w-4 h-4"></i><span>\u4fdd\u5b58\u5230\u7d20\u6750\u5e93</span></button>` : ''}
     `;
     imageNodeMenu.style.left = `${clientX}px`;
     imageNodeMenu.style.top = `${clientY}px`;
@@ -4681,6 +4704,28 @@ function openImageNodeMenu(nodeId, clientX, clientY){
             e.stopPropagation();
             closeImageNodeMenu();
             openImageEditor(nodeId);
+        };
+    }
+    const sliceBtn = imageNodeMenu.querySelector('[data-image-detail-slice]');
+    if(sliceBtn){
+        sliceBtn.onclick = e => {
+            e.stopPropagation();
+            closeImageNodeMenu();
+            openImageEditor(nodeId, 'detail-slice');
+        };
+    }
+    const saveBtn = imageNodeMenu.querySelector('[data-image-save-library]');
+    if(saveBtn){
+        saveBtn.onclick = async e => {
+            e.stopPropagation();
+            saveBtn.disabled = true;
+            try {
+                await saveCanvasImageNodeToAssetLibrary(nodeId);
+                closeImageNodeMenu();
+            } catch(error) {
+                showErrorModal(error?.message || String(error), '\u4fdd\u5b58\u7d20\u6750\u5931\u8d25');
+                saveBtn.disabled = false;
+            }
         };
     }
     imageNodeMenu.querySelector('[data-image-replace]').onclick = e => {
@@ -4947,6 +4992,7 @@ function createNodeByType(type, point){
     if(type === 'loop') return addLoopNode(point);
     if(type === 'group') return addGroupNode(point);
     if(type === 'llm') return addLLMNode(point);
+    if(type === 'hermes-agent') return addHermesAgentNode(point);
     if(type === 'videoAnalysis') return addVideoBreakdownNode(point);
     if(type === 'generator') return addGeneratorNode(point);
     if(type === 'msgen') return addMsGenNode(point);
@@ -5178,6 +5224,7 @@ function bindCanvasToolbarLayoutDropZone(zone, zoneName){
     if(type === 'prompt') addPromptNode(menuPoint);
     if(type === 'loop') addLoopNode(menuPoint);
     if(type === 'llm') addLLMNode(menuPoint);
+    if(type === 'hermes-agent') addHermesAgentNode(menuPoint);
     if(type === 'videoAnalysis') addVideoBreakdownNode(menuPoint);
     if(type === 'generator') addGeneratorNode(menuPoint);
     if(type === 'msgen') addMsGenNode(menuPoint);
@@ -6175,15 +6222,54 @@ function opportunityInputType(node){
 function opportunityIsMaterialGroup(node){
     return Boolean(node && (node.type==='group' || node.type==='promptGroup' || opportunityNodeKind(node)==='asset_group'));
 }
+function storedCanvasNodeRect(node){
+    const width=Math.max(1,Number(node?.w)||260);const height=Math.max(1,Number(node?.h)||200);
+    const x=Number(node?.x)||0;const y=Number(node?.y)||0;
+    return {x,y,w:width,h:height,cx:x+width/2,cy:y+height/2};
+}
+function canJoinMaterialGroup(group,node){
+    if(!group || !node || group.id===node.id)return false;
+    if(group.type==='promptGroup')return node.type==='prompt';
+    if(group.type!=='group')return false;
+    if(['group','promptGroup','hermes-agent'].includes(node.type))return false;
+    if(['image','prompt','output'].includes(node.type))return true;
+    if(isOpportunityNode(node)){
+        const kind=opportunityNodeKind(node);
+        return ['asset','text_asset','result'].includes(kind) || Boolean(node.data?.asset?.url || node.url);
+    }
+    return Boolean(node.url || node.data?.asset?.url);
+}
+function spatialMaterialGroupMemberNodes(group){
+    if(!group || !['group','promptGroup'].includes(group.type))return [];
+    const rect=storedCanvasNodeRect(group);
+    return nodes.filter(node=>{
+        if(!canJoinMaterialGroup(group,node))return false;
+        const child=storedCanvasNodeRect(node);
+        return child.cx>=rect.x && child.cx<=rect.x+rect.w && child.cy>=rect.y && child.cy<=rect.y+rect.h;
+    });
+}
 function opportunityGroupMemberNodes(node){
     if(!opportunityIsMaterialGroup(node))return [];
     const data=node.data || {};const memberIds=new Set([
         ...(Array.isArray(node.items)?node.items:[]),
         ...(Array.isArray(data.memberNodeIds)?data.memberNodeIds:[]),
-        ...(connections || []).filter(edge=>edge?.to===node.id && edge.disabled!==true && (edge.relation==='group_member' || opportunityNodeKind(node)==='asset_group')).map(edge=>edge.from)
+        ...(connections || []).filter(edge=>edge?.to===node.id && edge.disabled!==true && (edge.relation==='group_member' || opportunityNodeKind(node)==='asset_group')).map(edge=>edge.from),
+        ...spatialMaterialGroupMemberNodes(node).map(item=>item.id)
     ]);
     memberIds.delete(node.id);
     return [...memberIds].map(id=>nodes.find(item=>item.id===id)).filter(Boolean);
+}
+function reconcileMaterialGroupMembership(){
+    let changed=false;
+    nodes.filter(node=>node?.type==='group' || node?.type==='promptGroup').forEach(group=>{
+        const current=Array.isArray(group.items)?group.items.filter(id=>id && id!==group.id):[];
+        const next=[...current];
+        spatialMaterialGroupMemberNodes(group).forEach(member=>{
+            if(!next.includes(member.id)){next.push(member.id);changed=true;}
+        });
+        if(!Array.isArray(group.items) || next.length!==current.length)group.items=next;
+    });
+    return changed;
 }
 function opportunityInputTypes(node, visited=new Set()){
     if(!node || visited.has(node.id))return [];
@@ -6347,6 +6433,12 @@ function renderOpportunityMarkdownChart(spec,target){const figure=document.creat
         const listMatch=line.match(/^\s*([-*+]|\d+[.)])\s+(.+)$/);if(listMatch){const ordered=/^\d/.test(listMatch[1]);const list=document.createElement(ordered?'ol':'ul');while(index<lines.length){const itemMatch=lines[index].match(/^\s*([-*+]|\d+[.)])\s+(.+)$/);if(!itemMatch || (/^\d/.test(itemMatch[1])!==ordered))break;const item=document.createElement('li');appendInline(item,itemMatch[2]);list.appendChild(item);index+=1;}target.appendChild(list);continue;}
         const paragraph=[];while(index<lines.length && lines[index].trim() && (index===0 || !opportunityMarkdownBlockStart(lines[index]))){paragraph.push(lines[index].trim());index+=1;}if(!paragraph.length){paragraph.push(line.trim());index+=1;}const p=document.createElement('p');appendInline(p,paragraph.join(' '));target.appendChild(p);
     }
+}
+function opportunityHtmlReportUrl(result){
+    const stored=String(result?.data?.htmlReportUrl || '').trim();if(/^\/api\/hermes-agent\/tasks\/hermes_[a-f0-9]{32}\/report\.html$/.test(stored))return stored;const taskId=String(result?.data?.hermesTaskId || '').trim();return /^hermes_[a-f0-9]{32}$/.test(taskId) ? `/api/hermes-agent/tasks/${taskId}/report.html` : '';
+}
+function openOpportunityHtmlReport(result){
+    const url=opportunityHtmlReportUrl(result);if(!url)return;document.getElementById('opportunityHtmlReportReader')?.remove();const reader=document.createElement('aside');reader.id='opportunityHtmlReportReader';reader.className='opportunity-result-reader';reader.setAttribute('role','dialog');reader.setAttribute('aria-modal','false');reader.style.width='min(980px,calc(100vw - 40px))';const header=document.createElement('header');const copy=document.createElement('div');const title=document.createElement('h2');title.textContent=result.title || 'HTML ????';const hint=document.createElement('p');hint.textContent='???????????????????????????????';copy.append(title,hint);const close=document.createElement('button');close.type='button';close.title='????';close.setAttribute('aria-label','????');close.innerHTML='<i data-lucide="x" class="w-5 h-5"></i>';header.append(copy,close);const frame=document.createElement('iframe');frame.title=title.textContent;frame.src=url;frame.setAttribute('sandbox','');frame.setAttribute('referrerpolicy','no-referrer');frame.style.cssText='display:block;width:100%;height:calc(100vh - 138px);border:0;background:#f5f7fb';reader.append(header,frame);const dismiss=()=>{window.removeEventListener('keydown',onKey);reader.remove();};const onKey=event=>{if(event.key==='Escape')dismiss();};close.addEventListener('click',dismiss);window.addEventListener('keydown',onKey);document.body.appendChild(reader);refreshIcons();
 }
 function openOpportunityResultReader(result){
     if(opportunityNodeKind(result)!=='result')return;document.getElementById('opportunityResultReader')?.remove();const reader=document.createElement('aside');reader.id='opportunityResultReader';reader.className='opportunity-result-reader';reader.setAttribute('role','dialog');reader.setAttribute('aria-modal','false');const header=document.createElement('header');const copy=document.createElement('div');const title=document.createElement('h2');title.textContent=result.title || '输出素材阅读';const hint=document.createElement('p');hint.textContent='Markdown 已转换为富文本；原始结果正文不会被修改。';copy.append(title,hint);const close=document.createElement('button');close.type='button';close.title='关闭阅读';close.setAttribute('aria-label','关闭阅读');close.innerHTML='<i data-lucide="x" class="w-5 h-5"></i>';header.append(copy,close);const content=document.createElement('article');content.className='opportunity-result-reader-content';renderOpportunityMarkdownRichText(result.data?.content || '',content);reader.append(header,content);const dismiss=()=>{window.removeEventListener('keydown',onKey);reader.remove();};const onKey=event=>{if(event.key==='Escape')dismiss();};close.addEventListener('click',dismiss);window.addEventListener('keydown',onKey);document.body.appendChild(reader);refreshIcons();
@@ -7808,9 +7900,11 @@ function resizeEditDrawCanvas(){
 }
 function setImageEditMode(mode, userTouched=false){
     if(userTouched) imageEditModeTouched = true;
+    if(detailSliceMode && mode !== 'grid') mode = 'grid';
     const prevImageEditMode = imageEditMode;
     if(mode !== 'brush') removeEditTextInlineEditor(true);
     imageEditMode = ['preview','crop','outpaint','mask','brush','resize','grid'].includes(mode) ? mode : 'crop';
+    if(imageEditMode !== 'grid') detailSliceMode = false;
     const isPreview = imageEditMode === 'preview';
     const previewStage = document.getElementById('imageEditStage');
     if(!isPreview) imagePreviewPanDrag = null;
@@ -7831,6 +7925,7 @@ function setImageEditMode(mode, userTouched=false){
     document.getElementById('imageResizeTools')?.classList.toggle('active', imageEditMode === 'resize');
     document.getElementById('imageGridTools').classList.toggle('active', imageEditMode === 'grid');
     syncGridGapValue();
+    syncDetailSliceControls();
     syncImageResizeControls();
     const title = document.getElementById('imageEditTitle');
     const sub = document.getElementById('imageEditSub');
@@ -7841,7 +7936,11 @@ function setImageEditMode(mode, userTouched=false){
         sub.textContent = tr('canvas.previewHint');
     } else {
         apply.style.display = '';
-        if(imageEditMode === 'resize'){
+        if(imageEditMode === 'grid' && detailSliceMode){
+            title.textContent = '\u5207\u5206\u8be6\u60c5\u957f\u56fe';
+            sub.textContent = '\u5728\u6bcf\u5c4f\u8fde\u7eed\u5185\u5bb9\u7684\u5206\u754c\u5904\u70b9\u51fb\u6dfb\u52a0\u6a2a\u7ebf\uff0c\u53ef\u62d6\u52a8\u5fae\u8c03\u3002\u5207\u7247\u4fdd\u6301\u539f\u59cb\u50cf\u7d20\u5c3a\u5bf8\u3002';
+            apply.innerHTML = '<i data-lucide="scissors" class="w-4 h-4"></i><span>\u751f\u6210\u5207\u5206\u7d20\u6750\u5361</span>';
+        } else if(imageEditMode === 'resize'){
             title.textContent = '缩放图片';
             sub.textContent = '选择缩小倍数，应用会替换当前原图';
             apply.innerHTML = `<i data-lucide="minimize-2" class="w-4 h-4"></i><span>应用缩放</span>`;
@@ -8150,6 +8249,31 @@ function editCanvasHasPixels(){
     for(let i = 3; i < data.length; i += 4) if(data[i] > 0) return true;
     return false;
 }
+function syncDetailSliceControls(){
+    const active = detailSliceMode && imageEditMode === 'grid';
+    const preset = document.getElementById('gridPresetRow');
+    const regular = document.getElementById('gridRegularControls');
+    const toggle = document.getElementById('gridCustomToggle');
+    const custom = document.getElementById('gridCustomControls');
+    const orientV = document.getElementById('gridOrientV');
+    const gap = document.getElementById('gridGapControl');
+    const hint = document.getElementById('gridDetailSliceHint');
+    const modeTabs = document.getElementById('imageEditModeTabs');
+    if(modeTabs) modeTabs.style.display = active ? 'none' : '';
+    if(active){
+        gridCustomMode = true;
+        gridCustomOrientation = 'h';
+        const gapInput = document.getElementById('gridGapSize');
+        if(gapInput) gapInput.value = '0';
+    }
+    if(preset) preset.style.display = active ? 'none' : '';
+    if(regular) regular.style.display = active ? 'none' : 'contents';
+    if(toggle) toggle.style.display = active ? 'none' : '';
+    if(custom) custom.style.display = active || gridCustomMode ? 'flex' : 'none';
+    if(orientV) orientV.style.display = active ? 'none' : '';
+    if(gap) gap.style.display = active ? 'none' : '';
+    if(hint) hint.style.display = active ? '' : 'none';
+}
 function syncGridGapValue(){
     const input = document.getElementById('gridGapSize');
     const value = Math.max(0, Math.min(240, Number(input?.value || 0)));
@@ -8204,6 +8328,22 @@ function gridSplitRectsCustom(width, height){
     }
     return rects;
 }
+function detailSliceRects(width, height){
+    const cuts = [...new Set(gridCustomLines
+        .filter(line => line.type === 'h')
+        .map(line => Math.round(Math.max(0.001, Math.min(0.999, Number(line.pos) || 0)) * height)))]
+        .filter(value => value > 0 && value < height)
+        .sort((left, right) => left - right);
+    const bounds = [0, ...cuts, height];
+    return bounds.slice(0, -1).map((top, index) => ({
+        row:index,
+        col:0,
+        x:0,
+        y:top,
+        w:width,
+        h:Math.max(1, bounds[index + 1] - top),
+    }));
+}
 function gridLayoutFromRects(rects){
     const rows = Math.max(1, ...rects.map(r => Number(r.row || 0) + 1));
     const cols = Math.max(1, ...rects.map(r => Number(r.col || 0) + 1));
@@ -8233,6 +8373,13 @@ function applyGridPreset(rows, cols){
 }
 // ——— 自定义宫格辅助函数 ———
 function toggleGridCustomMode(){
+    if(detailSliceMode){
+        gridCustomMode = true;
+        gridCustomOrientation = 'h';
+        syncDetailSliceControls();
+        refreshGridSplitPreview();
+        return;
+    }
     gridCustomMode = !gridCustomMode;
     if(gridCustomMode){ gridCustomLines = []; gridCustomHistory = []; } // 进入自定义时清空旧线及历史
     gridCustomDrag = null;
@@ -8252,6 +8399,7 @@ function toggleGridCustomMode(){
     refreshGridSplitPreview();
 }
 function setGridCustomOrientation(orient){
+    if(detailSliceMode) orient = 'h';
     gridCustomOrientation = orient;
     document.getElementById('gridOrientH').classList.toggle('primary', orient === 'h');
     document.getElementById('gridOrientH').classList.toggle('secondary', orient !== 'h');
@@ -8402,7 +8550,7 @@ function refreshGridSplitPreview(){
         const gap = Math.max(0, Math.min(240, Number(document.getElementById('gridGapSize')?.value || 0)));
         const hLines = gridCustomLines.filter(l => l.type === 'h');
         const vLines = gridCustomLines.filter(l => l.type === 'v');
-        if(countEl) countEl.textContent = tr('canvas.gridWillOutput').replace('{n}', (hLines.length + 1) * (vLines.length + 1));
+        if(countEl) countEl.textContent = detailSliceMode ? ('\u5df2\u5207\u5206 ' + (hLines.length + 1) + ' \u5c4f') : tr('canvas.gridWillOutput').replace('{n}', (hLines.length + 1) * (vLines.length + 1));
         ctx.save();
         hLines.forEach(l => {
             const y = l.pos * canvasEl.height;
@@ -8607,6 +8755,10 @@ function setCropAspectPreset(preset='free'){
 }
 function resetCropBox(){
     if(!cropState) return;
+    if(detailSliceMode && imageEditMode === 'grid'){
+        clearGridCustomLines();
+        return;
+    }
     if(imageEditMode === 'outpaint') return resetOutpaintBox();
     const {w, h} = cropBounds();
     const rect = {x:Math.round(w * 0.08), y:Math.round(h * 0.08), w:Math.round(w * 0.84), h:Math.round(h * 0.84)};
@@ -8621,7 +8773,10 @@ function openImageEditor(nodeId, initialMode='crop'){
     const node = nodes.find(n => n.id === nodeId);
     if(!node?.url) return;
     if(mediaKindForNode(node) !== 'image') return;
+    const isDetailSlice = initialMode === 'detail-slice';
+    if(isDetailSlice) initialMode = 'grid';
     if(!['preview','crop','outpaint','mask','brush','resize','grid'].includes(initialMode)) initialMode = 'crop';
+    detailSliceMode = isDetailSlice;
     cropState = {nodeId, x:0, y:0, w:0, h:0};
     // 重置自定义宫格状态
     gridCustomMode = false;
@@ -8650,6 +8805,12 @@ function openImageEditor(nodeId, initialMode='crop'){
     const orientV = document.getElementById('gridOrientV');
     if(orientH){ orientH.classList.add('primary'); orientH.classList.remove('secondary'); }
     if(orientV){ orientV.classList.add('secondary'); orientV.classList.remove('primary'); }
+    if(detailSliceMode){
+        gridCustomMode = true;
+        gridCustomOrientation = 'h';
+        const gapInput = document.getElementById('gridGapSize');
+        if(gapInput) gapInput.value = '0';
+    }
     _syncGridCustomUndoBtn();
     _updateZoomLabel();
     const modal = document.getElementById('imageEditModal');
@@ -8677,7 +8838,7 @@ function openImageEditor(nodeId, initialMode='crop'){
     };
     img.crossOrigin = 'anonymous';
     const fullEditorSrc = canvasDisplayMediaUrl(node.url, node.name || '');
-    const quickEditorSrc = canvasMediaPreviewUrl(node.url, initialMode === 'preview' ? 1536 : 2048);
+    const quickEditorSrc = detailSliceMode ? fullEditorSrc : canvasMediaPreviewUrl(node.url, initialMode === 'preview' ? 1536 : 2048);
     if(quickEditorSrc && quickEditorSrc !== fullEditorSrc){
         img.src = quickEditorSrc;
         requestAnimationFrame(() => {
@@ -8711,6 +8872,7 @@ function closeImageEditor(){
     editDrawState = null;
     resetEditDrawingHistory();
     gridCustomDrag = null;
+    detailSliceMode = false;
     imageEditZoom = 1.0;
     imageEditBaseW = 0;
     imageEditBaseH = 0;
@@ -9430,6 +9592,84 @@ async function applyImageBrush(){
         scheduleSave();
     }
 }
+async function uploadImageBlobBatches(blobs, batchSize=3){
+    const files = [];
+    for(let index = 0; index < blobs.length; index += batchSize){
+        const batch = await uploadImageBlobs(blobs.slice(index, index + batchSize));
+        files.push(...(batch || []).filter(item => item?.url));
+    }
+    return files;
+}
+function addDetailSliceMaterialCards(sourceNode, files, rects){
+    const baseX = Number(sourceNode.x || 0) + Math.max(260, Number(sourceNode.w || 260)) + 76;
+    const baseY = Number(sourceNode.y || 0);
+    const cardW = 250, cardH = 314, gap = 26;
+    const cols = Math.min(3, Math.max(1, files.length));
+    const created = [];
+    files.forEach((file, index) => {
+        const col = index % cols;
+        const row = Math.floor(index / cols);
+        const rect = rects[index] || {};
+        const card = {
+            id:uid('img'),
+            type:'image',
+            x:baseX + col * (cardW + gap),
+            y:baseY + row * (cardH + gap),
+            w:cardW,
+            h:cardH,
+            url:file.url,
+            name:file.name || ('detail-screen-' + (index + 1) + '.png'),
+            mediaKind:'image',
+            natural_w:Number(rect.w || 0) || undefined,
+            natural_h:Number(rect.h || 0) || undefined,
+            detailSlice:{sourceNodeId:sourceNode.id,index:index + 1,total:files.length,x:rect.x || 0,y:rect.y || 0,w:rect.w || 0,h:rect.h || 0},
+        };
+        nodes.push(card);
+        connections.push({id:uid('c'),from:sourceNode.id,to:card.id,channel:'asset',relation:'detail_slice',label:'\u7b2c ' + (index + 1) + ' \u5c4f'});
+        created.push(card);
+    });
+    selected.clear();
+    created.forEach(card => selected.add(card.id));
+    return created;
+}
+async function applyImageDetailSlice(){
+    if(!cropState) return;
+    const node = nodes.find(item => item.id === cropState.nodeId);
+    const img = document.getElementById('cropImage');
+    if(!node || !img?.naturalWidth || !img?.naturalHeight) return;
+    const rects = detailSliceRects(img.naturalWidth, img.naturalHeight);
+    if(rects.length < 2){
+        alert('\u8bf7\u5728\u8be6\u60c5\u957f\u56fe\u4e0a\u70b9\u51fb\u6dfb\u52a0\u81f3\u5c11 1 \u6761\u6a2a\u5411\u5207\u5206\u7ebf\u3002');
+        return;
+    }
+    const base = String(node.name || 'detail-image').replace(/\.[^.]+$/, '');
+    const blobs = [];
+    for(const rect of rects){
+        const canvasEl = document.createElement('canvas');
+        canvasEl.width = rect.w;
+        canvasEl.height = rect.h;
+        const context = canvasEl.getContext('2d', {alpha:false});
+        context.drawImage(img, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+        const blob = await new Promise(resolve => canvasEl.toBlob(resolve, 'image/png'));
+        if(blob) blobs.push({blob, name:base + '_detail-' + String(rect.row + 1).padStart(2, '0') + '.png'});
+    }
+    if(blobs.length !== rects.length) throw new Error('\u5207\u7247\u5931\u8d25\uff1a\u90e8\u5206\u539f\u59cb\u50cf\u7d20\u65e0\u6cd5\u5199\u5165\u8f93\u51fa\u56fe\u7247\u3002');
+    try {
+        const files = await uploadImageBlobBatches(blobs, 3);
+        if(files.length !== rects.length) throw new Error('\u5207\u7247\u4e0a\u4f20\u4e0d\u5b8c\u6574\uff0c\u672a\u521b\u5efa\u7d20\u6750\u5361\u3002');
+        pushUndo();
+        addDetailSliceMaterialCards(node, files, rects);
+        closeImageEditor();
+        sanitizeConnections();
+        syncGeneratorInputs();
+        refreshGeneratorInputViews();
+        render();
+        scheduleSave();
+        setStatus('\u5df2\u4ece\u300c' + (node.name || '\u8be6\u60c5\u957f\u56fe') + '\u300d\u5207\u51fa ' + files.length + ' \u5f20\u7d20\u6750\u5361');
+    } catch(error) {
+        showErrorModal(error?.message || String(error), '\u8be6\u60c5\u957f\u56fe\u5207\u5206\u5931\u8d25');
+    }
+}
 async function applyImageGridSplit(){
     if(!cropState) return;
     const node = nodes.find(n => n.id === cropState.nodeId);
@@ -9489,6 +9729,7 @@ async function applyImageResize(){
     scheduleSave();
 }
 function applyImageEdit(){
+    if(imageEditMode === 'grid' && detailSliceMode) return applyImageDetailSlice();
     if(imageEditMode === 'outpaint') return applyImageOutpaint();
     if(imageEditMode === 'mask') return applyImageMask();
     if(imageEditMode === 'brush') return applyImageBrush();
@@ -10006,6 +10247,43 @@ function destroyLTXEditor(node){
 function isNodeDragSurface(target){
     return !isNodeControl(target) && !target.closest('.port, .resize-handle, .output-img-wrap');
 }
+function isChainSelectableMaterialNode(node){
+    if(!node) return false;
+    if(['image','prompt','group','promptGroup'].includes(node.type)) return true;
+    if(isSaimaAssetNode(node)) return true;
+    const kind = isOpportunityNode(node) ? opportunityNodeKind(node) : '';
+    return ['asset','asset_group','text_asset','result'].includes(kind);
+}
+function selectConnectedMaterialChain(sourceNode){
+    if(!sourceNode) return;
+    const ids = new Set([sourceNode.id]);
+    let changed = true;
+    while(changed){
+        changed = false;
+        (connections || []).forEach(connection => {
+            if(ids.has(connection.from) && !ids.has(connection.to)){ ids.add(connection.to); changed = true; }
+            if(ids.has(connection.to) && !ids.has(connection.from)){ ids.add(connection.from); changed = true; }
+        });
+        nodes.forEach(node => {
+            if(node.type !== 'group' && node.type !== 'promptGroup') return;
+            const items = Array.isArray(node.items) ? node.items : [];
+            if(ids.has(node.id)){
+                items.forEach(id => { if(!ids.has(id)){ ids.add(id); changed = true; } });
+            } else if(items.some(id => ids.has(id))){
+                ids.add(node.id);
+                changed = true;
+            }
+        });
+    }
+    selected.clear();
+    ids.forEach(id => {
+        const node = nodes.find(item => item.id === id);
+        if(isChainSelectableMaterialNode(node)) selected.add(id);
+    });
+    if(!selected.size) selected.add(sourceNode.id);
+    refreshSelectionVisuals();
+    if(isProductOpportunityWorkflow()) renderOpportunityV11Status();
+}
 function renderNode(node){
     if(isOpportunityNode(node)) window.ProductOpportunityWorkflow?.ensureNode?.(node);
     if(isSaimaNode(node)) window.SaimaWorkflow?.ensureNodeSchema?.(node);
@@ -10024,11 +10302,20 @@ function renderNode(node){
     el.onclick = (e) => {
         e.stopPropagation();
         if(isNodeControl(e.target)) return;
-        if(isProductOpportunityWorkflow() && !e.ctrlKey && !e.metaKey){ highlightOpportunityNodeChain(node); renderOpportunityV11Status(); return; }
         if(e.ctrlKey || e.metaKey) selected.has(node.id) ? selected.delete(node.id) : selected.add(node.id);
-        else if(!selected.has(node.id)) { selected.clear(); selected.add(node.id); }
+        else { selected.clear(); selected.add(node.id); }
         refreshSelectionVisuals();
+        if(isProductOpportunityWorkflow()) renderOpportunityV11Status();
     };
+    if(isChainSelectableMaterialNode(node)){
+        el.addEventListener('dblclick', event => {
+            if(event.button !== 0 || isNodeControl(event.target) || event.target.closest?.('.port, .resize-handle, .output-img-wrap')) return;
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation?.();
+            selectConnectedMaterialChain(node);
+        }, true);
+    }
     el.oncontextmenu = e => {
     if(!CANVAS_GENERATOR_TYPES.includes(node.type) && node.type !== 'output') return;
         e.preventDefault();
@@ -10036,10 +10323,11 @@ function renderNode(node){
         if(node.type === 'output') openOutputNodeMenu(node.id, e.clientX, e.clientY);
         else openGeneratorNodeMenu(node.id, e.clientX, e.clientY);
     };
-    const title = node.type === 'image' ? 'Image' : node.type === 'prompt' ? 'Prompt' : node.type === 'loop' ? tr('canvas.loopNode') : node.type === 'promptGroup' ? 'Prompts' : node.type === 'group' ? 'Group' : node.type === 'output' ? 'Output' : node.type === 'llm' ? (isVideoBreakdownNode(node) ? '视频拆解' : 'LLM') : node.type === 'comfy' ? 'ComfyUI' : node.type === 'ltxDirector' ? tr('canvas.ltxDirector') : node.type === 'rh' ? 'RunningHub' : node.type === 'msgen' ? tr('canvas.modelscopeGenerate') : node.type === 'video' ? tr('canvas.videoGenerateNode') : tr('canvas.apiGenerate');
+    let title = node.type === 'image' ? 'Image' : node.type === 'prompt' ? (node.hermesAction ? '\u5f85\u6267\u884c\u4efb\u52a1' : 'Prompt') : node.type === 'loop' ? tr('canvas.loopNode') : node.type === 'promptGroup' ? 'Prompts' : node.type === 'group' ? 'Group' : node.type === 'output' ? 'Output' : node.type === 'llm' ? (isVideoBreakdownNode(node) ? '视频拆解' : 'LLM') : node.type === 'comfy' ? 'ComfyUI' : node.type === 'ltxDirector' ? tr('canvas.ltxDirector') : node.type === 'rh' ? 'RunningHub' : node.type === 'msgen' ? tr('canvas.modelscopeGenerate') : node.type === 'video' ? tr('canvas.videoGenerateNode') : tr('canvas.apiGenerate');
+    if(node.type === 'hermes-agent') title = 'Hermes \u5c97\u4f4d\u5206\u6790';
     const displayTitle = isSaimaNode(node) ? (node.title || 'Saima') : isOpportunityNode(node) ? (node.title || '产品机会节点') : node.type === 'group' && node.title ? node.title : node.type === 'image' && node.url ? nodeTitleForMedia(node) : title;
     // 失败徽章只在一键运行模式中显示，单节点失败已通过 alert 提示
-    const showStatus = ['generator','msgen','comfy','ltxDirector','llm','video','rh'].includes(node.type) && node.runStatus
+    const showStatus = ['generator','msgen','comfy','ltxDirector','llm','hermes-agent','video','rh'].includes(node.type) && node.runStatus
         && (node.runStatus !== 'failed' || node._cascadeFailed);
     const statusHtml = showStatus ? (() => {
         const label = { queued:'排队中', running:'运行中', done:'完成', failed:'失败' }[node.runStatus] || '';
@@ -10072,10 +10360,6 @@ function renderNode(node){
                 else openImageNodePreview(node.id);
             };
             body.onmousedown = e => {
-                if(e.detail >= 2){
-                    openPreview(e);
-                    return;
-                }
                 startNodeDrag(e, node);
             };
             body.ondragover = e => allowImageNodeDropEvent(e, previewWrap);
@@ -10102,9 +10386,6 @@ function renderNode(node){
                     e.dataTransfer.setData('text/uri-list', node.url);
                     e.dataTransfer.setData('text/plain', node.url);
                 });
-                loadedImg.addEventListener('mousedown', e => {
-                    if(e.detail >= 2) openPreview(e);
-                }, true);
                 loadedImg.addEventListener('dblclick', openPreview, true);
             }
             if(loadedImg && mediaKind === 'video'){
@@ -10200,10 +10481,6 @@ function renderNode(node){
             body.style.cursor = 'zoom-in';
             body.onmousedown = e => {
                 if(e.button !== 0) return;
-                if(e.detail >= 2){
-                    openGroupPreview(e);
-                    return;
-                }
                 startNodeDrag(e, node);
             };
             body.ondblclick = openGroupPreview;
@@ -10239,8 +10516,13 @@ function renderNode(node){
             onSaveAsTemplate:(current)=>void saveOpportunityProcessorAsTemplate(current).catch(error=>showErrorModal(error?.message || String(error),'保存节点模板失败')),
             onSetCurrentResult:setOpportunityCurrentResult,
             onPromoteResult:promoteOpportunityResult,
-            onOpenResultReader:openOpportunityResultReader
+            onOpenResultReader:openOpportunityResultReader,
+            onPreviewHtmlReport:openOpportunityHtmlReport
         }));
+        if(opportunityNodeKind(node)==='result')el.addEventListener('dblclick',event=>{
+            if(isNodeControl(event.target) || event.target.closest?.('.port, .resize-handle'))return;
+            event.preventDefault();event.stopPropagation();openOpportunityResultReader(node);
+        });
     } else if(isSaimaManualNode(node) && window.SaimaManualWorkflow?.renderNodeBody){
         body.appendChild(window.SaimaManualWorkflow.renderNodeBody(node, {
             onInspect:openSaimaInspector,
@@ -10263,6 +10545,7 @@ function renderNode(node){
         if(supplementButton) body.appendChild(supplementButton);
     }
     if(node.type === 'llm') body.appendChild(renderLLMBody(node));
+    if(node.type === 'hermes-agent') body.appendChild(renderHermesAgentBody(node));
     if(node.type === 'generator') body.appendChild(renderGeneratorBody(node));
     if(node.type === 'msgen') body.appendChild(renderMsGenBody(node));
     if(node.type === 'video') body.appendChild(renderVideoBody(node));
@@ -10317,21 +10600,14 @@ function renderNode(node){
         if(e.button !== 0 || !isNodeDragSurface(e.target)) return;
         startNodeDrag(e, node);
     };
-    const canInput = isSaimaNode(node) || isOpportunityNode(node) || ['generator','comfy','ltxDirector','output','llm','msgen','video','rh'].includes(node.type) || (node.type === 'loop' && (node.imageInput || node.showPrompt));
-    const canOutput = isSaimaNode(node) || isOpportunityNode(node) || ['image','prompt','loop','group','promptGroup','generator','comfy','ltxDirector','llm','msgen','video','rh','output'].includes(node.type);
+    const canInput = isSaimaNode(node) || isOpportunityNode(node) || ['generator','comfy','ltxDirector','output','llm','hermes-agent','msgen','video','rh'].includes(node.type) || (node.type === 'loop' && (node.imageInput || node.showPrompt));
+    const canOutput = isSaimaNode(node) || isOpportunityNode(node) || ['image','prompt','loop','group','promptGroup','generator','comfy','ltxDirector','llm','hermes-agent','msgen','video','rh','output'].includes(node.type);
     if(canInput) el.insertAdjacentHTML('beforeend', `<div class="port in" title="${tr('canvas.connectHere')}"></div>`);
     if(canOutput) el.insertAdjacentHTML('beforeend', `<div class="port out" title="${tr('canvas.dragConnect')}"></div>`);
     el.insertAdjacentHTML('beforeend', `<div class="resize-handle" title="${tr('canvas.resize')}"></div>`);
     el.querySelector('.node-head').onmousedown = e => {
         if(e.button !== 0) return;
         if(isNodeControl(e.target)) return;
-        if(node.type === 'group' && e.detail >= 2 && groupImageItems(node).length){
-            e.preventDefault();
-            e.stopPropagation();
-            e.stopImmediatePropagation?.();
-            openGroupLightbox(node.id);
-            return;
-        }
         startNodeDrag(e, node);
     };
     el.querySelector('.resize-handle').onmousedown = e => { if(e.button === 0 && !e.shiftKey) startNodeResize(e, node); };
@@ -10486,6 +10762,7 @@ function refreshOutputNodeContent(node){
     return true;
 }
 function defaultNodeSize(type){
+    if(type === 'hermes-agent') return {w:390, h:0};
     if(type === 'opportunity-card') return {w:410, h:0};
     if(type === 'saima-form') return {w:340, h:276};
     if(type === 'saima-transform') return {w:310, h:238};
@@ -10791,6 +11068,64 @@ function generatedCanvasImageLibraryRecord(){
         source:'canvas-generated',
     };
 }
+function canvasAssetTargetKey(libraryId, categoryId){
+    return encodeURIComponent(String(libraryId || '')) + '|' + encodeURIComponent(String(categoryId || ''));
+}
+function parseCanvasAssetTargetKey(value){
+    const parts = String(value || '').split('|');
+    if(parts.length !== 2 || !parts[0] || !parts[1]) return null;
+    try { return {libraryId:decodeURIComponent(parts[0]), categoryId:decodeURIComponent(parts[1])}; }
+    catch(_error) { return null; }
+}
+function canvasAssetTransferTargets(){
+    return canvasAssetLibraries().flatMap(library => (library.categories || [])
+        .filter(category => String(category.type || 'image').toLowerCase() === 'image')
+        .map(category => ({
+            libraryId:String(library.id || ''),
+            categoryId:String(category.id || ''),
+            key:canvasAssetTargetKey(library.id, category.id),
+            label:String(library.name || '\u8d44\u4ea7\u5e93') + ' / ' + String(category.name || '\u5206\u7ec4'),
+        }))
+    ).filter(target => target.libraryId && target.categoryId);
+}
+function ensureCanvasAssetTargetKey(key){
+    const targets = canvasAssetTransferTargets();
+    if(!targets.length) return {key:'', target:null, targets};
+    const parsed = parseCanvasAssetTargetKey(key);
+    const target = targets.find(entry => entry.libraryId === (parsed?.libraryId || '') && entry.categoryId === (parsed?.categoryId || '')) || targets[0];
+    return {key:target.key, target, targets};
+}
+function canvasAssetTransferOptionHtml(targets, selectedKey){
+    return targets.map(target => '<option value="' + escapeAttr(target.key) + '" ' + (target.key === selectedKey ? 'selected' : '') + '>' + escapeHtml(target.label) + '</option>').join('');
+}
+async function saveCanvasImageNodeToAssetLibrary(nodeId){
+    const node = nodes.find(item => item.id === nodeId);
+    if(!node?.url || mediaKindForNode(node) !== 'image') throw new Error('\u56fe\u7247\u7d20\u6750\u4e0d\u5b58\u5728');
+    let targetState = ensureCanvasAssetTargetKey('');
+    if(!targetState.targets.length){
+        await loadCanvasAssetLibrary({renderPanel:false});
+        targetState = ensureCanvasAssetTargetKey('');
+    }
+    if(!targetState.target) throw new Error('\u8bf7\u5148\u5728\u7d20\u6750\u5e93\u65b0\u5efa\u56fe\u7247\u5206\u7ec4');
+    let target = targetState.target;
+    if(targetState.targets.length > 1){
+        const choices = targetState.targets.map((item, index) => String(index + 1) + '. ' + item.label).join('\n');
+        const choice = window.prompt('\u9009\u62e9\u4fdd\u5b58\u5206\u7ec4\uff08\u8f93\u5165\u7f16\u53f7\uff09\uff1a\n' + choices, '1');
+        if(choice === null) return;
+        const index = Math.max(1, Math.min(targetState.targets.length, Number.parseInt(choice, 10) || 1)) - 1;
+        target = targetState.targets[index];
+    }
+    const response = await fetch('/api/asset-library/items', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({library_id:target.libraryId, category_id:target.categoryId, url:node.url, name:node.name || 'canvas-image', skip_classification:true}),
+    });
+    const data = await response.json().catch(() => ({}));
+    if(!response.ok) throw new Error(data?.detail || '\u4fdd\u5b58\u7d20\u6750\u5931\u8d25');
+    canvasAssetLibrary = data.library || canvasAssetLibrary;
+    renderCanvasAssetLibrary();
+    if(assetManagerModal?.classList.contains('open')) renderAssetManager();
+    setStatus('\u5df2\u4fdd\u5b58\u300c' + (node.name || '\u5207\u7247\u7d20\u6750') + '\u300d\u5230' + target.label);
+}
 function canvasAssetSourceLibraries(){
     return [
         ...canvasAssetLibraries(),
@@ -11003,11 +11338,29 @@ function renderCanvasAssetLibrary(){
             ? '\u5de5\u4f5c\u6d41\u5206\u7ec4\u652f\u6301\u4e0a\u4f20\u3001\u5bfc\u51fa\u5de5\u4f5c\u6d41\uff0c\u53cc\u51fb\u5361\u7247\u5bfc\u5165\u753b\u5e03'
             : '\u62d6\u5165\u56fe\u7247\u6216\u8f93\u51fa\u4fdd\u5b58\u5230\u5f53\u524d\u5206\u7ec4';
     }
+    const generatedTargetState = ensureCanvasAssetTargetKey(generatedCanvasAssetTargetKey);
+    generatedCanvasAssetTargetKey = generatedTargetState.key;
+    const generatedTargetAvailable = !!generatedTargetState.target;
+    if(canvasGeneratedAssetSaveBar) {
+        canvasGeneratedAssetSaveBar.hidden = !generatedMode;
+        if(generatedMode) {
+            const options = canvasAssetTransferOptionHtml(generatedTargetState.targets, generatedCanvasAssetTargetKey);
+            canvasGeneratedAssetSaveBar.innerHTML = generatedTargetAvailable
+                ? '<span>\u4fdd\u5b58\u5230</span><select data-canvas-generated-asset-target>' + options + '</select><small>\u9009\u62e9\u76ee\u6807\u5206\u7ec4\u540e\uff0c\u70b9\u51fb\u6bcf\u5f20\u56fe\u7684\u4fdd\u5b58\u6309\u94ae</small>'
+                : '<span>\u8bf7\u5148\u5728\u7d20\u6750\u5e93\u4e2d\u521b\u5efa\u56fe\u7247\u5206\u7ec4</span>';
+            canvasGeneratedAssetSaveBar.querySelector('[data-canvas-generated-asset-target]')?.addEventListener('change', event => {
+                generatedCanvasAssetTargetKey = event.currentTarget.value || '';
+            });
+        } else {
+            canvasGeneratedAssetSaveBar.innerHTML = '';
+        }
+    }
     const items = cat?.items || [];
     canvasAssetGrid.innerHTML = items.length ? items.map(item => `
         <div class="canvas-asset-item" draggable="true" data-asset-id="${escapeAttr(item.id || '')}" data-url="${escapeAttr(item.url)}" data-name="${escapeAttr(item.name || 'asset')}" data-kind="${escapeAttr(canvasAssetItemKind(item))}">
             ${canvasAssetThumbHtml(item)}
             <div class="canvas-asset-meta">
+                ${generatedMode ? '<button class="canvas-asset-action" type="button" data-canvas-generated-asset-save="' + escapeAttr(item.id || '') + '" title="\u4fdd\u5b58\u5230\u7d20\u6750\u5e93" aria-label="\u4fdd\u5b58\u5230\u7d20\u6750\u5e93" ' + (generatedTargetAvailable ? '' : 'disabled') + '><i data-lucide="folder-plus" class="w-4 h-4"></i></button>' : ''}
                 <span class="canvas-asset-name" title="${escapeAttr(item.name || '')}">${escapeHtml(item.name || 'asset')}</span>
                 ${generatedMode
                     ? `<span class="canvas-asset-origin-tag" title="${escapeAttr(`\u6765\u6e90\uff1a${item.canvas_title || '\u672a\u547d\u540d\u753b\u5e03'}`)}">${escapeHtml(item.canvas_title || '\u672a\u547d\u540d\u753b\u5e03')}</span>`
@@ -11033,6 +11386,12 @@ function renderCanvasAssetLibrary(){
         card.addEventListener('mouseenter', event => showCanvasAssetHoverPreview(event, item));
         card.addEventListener('mousemove', positionCanvasAssetHoverPreview);
         card.addEventListener('mouseleave', hideCanvasAssetHoverPreview);
+        card.querySelector('[data-canvas-generated-asset-save]')?.addEventListener('click', async event => {
+            event.preventDefault();
+            event.stopPropagation();
+            try { await saveCanvasGeneratedImageToAssetLibrary(item); }
+            catch(error) { showErrorModal(error?.message || String(error), '\u4fdd\u5b58\u7d20\u6750\u5931\u8d25'); }
+        });
         card.querySelectorAll('.canvas-asset-action').forEach(btn => {
             btn.addEventListener('pointerdown', event => event.stopPropagation());
             btn.addEventListener('dblclick', event => event.stopPropagation());
@@ -11077,6 +11436,22 @@ async function addUrlToCanvasAssetLibrary(url, name=''){
     setStatus('已保存到资产库');
 }
 async function uploadFilesToLibrary(files, libraryId, categoryId){
+async function saveCanvasGeneratedImageToAssetLibrary(item){
+    if(!item?.url) throw new Error('\u56fe\u7247\u5730\u5740\u4e0d\u5b58\u5728');
+    const targetState = ensureCanvasAssetTargetKey(generatedCanvasAssetTargetKey);
+    if(!targetState.target) throw new Error('\u8bf7\u5148\u5728\u7d20\u6750\u5e93\u4e2d\u521b\u5efa\u56fe\u7247\u5206\u7ec4');
+    generatedCanvasAssetTargetKey = targetState.key;
+    const response = await fetch('/api/asset-library/items', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({library_id:targetState.target.libraryId, category_id:targetState.target.categoryId, url:item.url, name:item.name || 'generated-image', skip_classification:true}),
+    });
+    const data = await response.json().catch(() => ({}));
+    if(!response.ok) throw new Error(data?.detail || '\u4fdd\u5b58\u7d20\u6750\u5931\u8d25');
+    canvasAssetLibrary = data.library || canvasAssetLibrary;
+    renderCanvasAssetLibrary();
+    if(assetManagerModal?.classList.contains('open')) renderAssetManager();
+    setStatus('\u5df2\u4fdd\u5b58\u300c' + (item.name || '\u751f\u6210\u56fe') + '\u300d\u5230' + targetState.target.label);
+}
     const form = new FormData();
     [...files].forEach(file => form.append('files', file));
     const uploaded = await fetch('/api/ai/upload', {method:'POST', body:form}).then(r => r.json());
@@ -11117,6 +11492,10 @@ function renderImageAssetManager(){
     const canEditLibrary = !!library;
     const canEditCategory = !!cat;
     assetManagerBody.innerHTML = `
+    const transferTargetState = ensureCanvasAssetTargetKey(assetManagerTargetKey);
+    assetManagerTargetKey = transferTargetState.key;
+    const currentTargetKey = canvasAssetTargetKey(library?.id || '', cat?.id || '');
+    const canTransferAssets = !!managerSelectedAssetIds.size && !!transferTargetState.target && transferTargetState.key !== currentTargetKey;
         <div class="asset-manager-side">
             <div class="asset-manager-tools">
                 <button type="button" class="primary" data-manager-asset-lib-new><i data-lucide="plus" class="w-4 h-4"></i><span>新资产库</span></button>
@@ -11139,6 +11518,11 @@ function renderImageAssetManager(){
             <div class="asset-manager-tools">
                 <label class="${!cat ? 'disabled' : ''}"><i data-lucide="upload" class="w-4 h-4"></i><span>批量上传</span><input id="managerAssetUpload" type="file" multiple accept="image/*" ${!cat ? 'disabled' : ''}></label>
                 <button type="button" class="danger" ${managerSelectedAssetIds.size ? '' : 'disabled'} data-manager-asset-delete><i data-lucide="trash-2" class="w-4 h-4"></i><span>删除所选 ${managerSelectedAssetIds.size ? managerSelectedAssetIds.size : ''}</span></button>
+                <select class="asset-manager-transfer-select" data-manager-asset-target ${transferTargetState.targets.length ? '' : 'disabled'}>
+                    ${canvasAssetTransferOptionHtml(transferTargetState.targets, assetManagerTargetKey)}
+                </select>
+                <button type="button" class="primary" ${canTransferAssets ? '' : 'disabled'} data-manager-asset-copy><i data-lucide="copy" class="w-4 h-4"></i><span>???? ${managerSelectedAssetIds.size || ''}</span></button>
+                <button type="button" ${canTransferAssets ? '' : 'disabled'} data-manager-asset-move><i data-lucide="folder-input" class="w-4 h-4"></i><span>???? ${managerSelectedAssetIds.size || ''}</span></button>
             </div>
             <div class="asset-manager-grid">
                 ${items.length ? items.map(item => `<div class="asset-manager-card">
@@ -11165,6 +11549,31 @@ function renderImageAssetManager(){
     });
 }
 async function reorderCanvasAssetCategories(fromId, toId){
+async function transferSelectedCanvasAssets(mode){
+    if(!managerSelectedAssetIds.size) return;
+    const sourceLibrary = activeCanvasAssetLibrary();
+    const sourceCategory = activeCanvasMediaCategory();
+    const targetState = ensureCanvasAssetTargetKey(assetManagerTargetKey);
+    const target = targetState.target;
+    if(!sourceLibrary || !sourceCategory || !target) throw new Error('\u8bf7\u9009\u62e9\u76ee\u6807\u7d20\u6750\u7ec4');
+    if(sourceLibrary.id === target.libraryId && sourceCategory.id === target.categoryId) throw new Error('\u8bf7\u9009\u62e9\u4e0d\u540c\u7684\u76ee\u6807\u7d20\u6750\u7ec4');
+    const endpoint = mode === 'copy' ? '/api/asset-library/items/copy' : '/api/asset-library/items/move';
+    const response = await fetch(endpoint, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({library_id:sourceLibrary.id, ids:[...managerSelectedAssetIds], target_library_id:target.libraryId, target_category_id:target.categoryId}),
+    });
+    const data = await response.json().catch(() => ({}));
+    if(!response.ok) throw new Error(data?.detail || '\u7d20\u6750\u8f6c\u79fb\u5931\u8d25');
+    canvasAssetLibrary = data.library || canvasAssetLibrary;
+    managerSelectedAssetIds.clear();
+    activeCanvasAssetLibraryId = target.libraryId;
+    activeCanvasAssetCategoryId = target.categoryId;
+    assetManagerTargetKey = canvasAssetTargetKey(target.libraryId, target.categoryId);
+    renderAssetManager();
+    renderCanvasAssetLibrary();
+    const count = mode === 'copy' ? data.copied : data.moved;
+    setStatus(mode === 'copy' ? '\u5df2\u590d\u5236 ' + (count || 0) + ' \u9879\u7d20\u6750' : '\u5df2\u79fb\u52a8 ' + (count || 0) + ' \u9879\u7d20\u6750');
+}
     const library=activeCanvasAssetLibrary();
     if(!library || !fromId || !toId || fromId===toId)return;
     const ordered=[...(library.categories || [])];
@@ -12156,6 +12565,310 @@ function renderLLMBody(node){
         renderLLMNodePane(nodePane, node);
     }
     return wrap;
+}
+const HERMES_FALLBACK_PROFILES = [
+    {id:'dataops', label:'\u6570\u636e\u8fd0\u8425'},
+    {id:'visualops', label:'\u89c6\u89c9\u8fd0\u8425'},
+    {id:'productops', label:'\u4ea7\u54c1\u8fd0\u8425'}
+];
+const HERMES_PROFILE_MIGRATION = Object.freeze({
+    launchassets:'visualops',
+    marketresearch:'dataops', datareview:'dataops', promotiontest:'dataops',
+    listingops:'productops', productdefinition:'productops', growthlead:'productops', pm:'productops'
+});
+let hermesProfilesCache = null;
+let hermesProfilesLoading = null;
+const hermesProfileRefreshPendingNodes = new Set();
+function hermesProfiles(){ return hermesProfilesCache || HERMES_FALLBACK_PROFILES; }
+function activeHermesProfileId(profileId){
+    const current=String(profileId || '').trim().toLowerCase();
+    if(HERMES_FALLBACK_PROFILES.some(profile=>profile.id===current)) return current;
+    return HERMES_PROFILE_MIGRATION[current] || 'productops';
+}
+function migrateLegacyHermesProfiles(){
+    let changed=false;
+    nodes.forEach(node=>{
+        if(node?.type !== 'hermes-agent') return;
+        const current=String(node.hermesProfile || '').trim().toLowerCase();
+        const next=activeHermesProfileId(current);
+        if(current===next) return;
+        node.hermesProfile=next;
+        node.hermesProfileMigratedFrom=current;
+        node.hermesProfileMigratedAt=Date.now();
+        node.hermesSessionId='';
+        changed=true;
+    });
+    return changed;
+}
+async function loadHermesProfiles(){
+    if(hermesProfilesCache) return hermesProfilesCache;
+    if(hermesProfilesLoading) return hermesProfilesLoading;
+    hermesProfilesLoading = fetch('/api/hermes-agent/profiles')
+        .then(res => res.ok ? res.json() : Promise.reject(new Error('Hermes profiles unavailable')))
+        .then(data => {
+            const profiles = Array.isArray(data && data.profiles) ? data.profiles.filter(item => item && item.id) : [];
+            if(profiles.length) hermesProfilesCache = profiles;
+            return hermesProfiles();
+        })
+        .catch(() => hermesProfiles())
+        .finally(() => { hermesProfilesLoading = null; });
+    return hermesProfilesLoading;
+}
+function hermesCardText(item){
+    const data = item?.data || {};
+    const asset = data.asset || {};
+    const parts = [
+        item?.text, item?.outputText, item?.userInput, item?.prompt, item?.content,
+        data.content, data.text, data.markdown, data.summary, data.output,
+        typeof data.result === 'string' ? data.result : data.result?.content || data.result?.markdown,
+        asset.parsed_text, asset.extracted_text, asset.content
+    ];
+    if(isOpportunityNode(item)) parts.push(opportunityInputSummary(item));
+    return [...new Set(parts.map(value => String(value || '').trim()).filter(Boolean))].join('\n\n').slice(0, 12000);
+}
+function hermesInputCards(node){
+    const cards = [];
+    const seen = new Set();
+    const pushCard = card => { if(card && cards.length < 48) cards.push(card); };
+    const addCard = item => {
+        if(!item || seen.has(item.id) || cards.length >= 48) return;
+        seen.add(item.id);
+        const data = item.data || {};
+        const asset = data.asset || {};
+        const opportunityGroup = opportunityIsMaterialGroup(item);
+        const groupMembers = opportunityGroup ? opportunityGroupMemberNodes(item) : [];
+        if(groupMembers.length || item.type === 'group' || item.type === 'promptGroup' || opportunityGroup){
+            const groupText = hermesCardText(item);
+            if(groupText) pushCard({id:item.id, type:'group', name:item.title || item.name || data.label || 'group', text:groupText});
+            groupMembers.forEach(addCard);
+            return;
+        }
+        const name = item.name || item.title || asset.name || data.label || item.id || 'material';
+        const url = item.url || asset.url || data.url || '';
+        const mediaKind = item.mediaKind || asset.media_kind || asset.mediaKind || data.media_kind || '';
+        if(item.type === 'output'){
+            const text = hermesCardText(item);
+            if(text) pushCard({id:item.id + '-result', type:'result', name, text});
+            (item.images || []).slice(0, 12).forEach((value, index) => {
+                const outputUrl = outputUrlValue(value);
+                if(outputUrl) pushCard({id:item.id + '-output-' + index, type:'output_image', name:outputImageName(outputUrl) || name, url:outputUrl, media_kind:'image'});
+            });
+            return;
+        }
+        const text = hermesCardText(item);
+        if(item.type === 'image'){
+            pushCard({id:item.id, type:'image', name, url, text, media_kind:mediaKind || 'image'});
+            return;
+        }
+        if(url || text) pushCard({id:item.id, type:item.type || 'material', name, url, text, media_kind:mediaKind});
+    };
+    executionConnections().filter(connection => connection.to === node.id).map(connection => nodes.find(item => item.id === connection.from)).filter(Boolean).forEach(addCard);
+    return cards;
+}
+function hermesSessionHtml(node){
+    const sessionId = String(node.hermesSessionId || '').trim();
+    if(!sessionId) return '';
+    const failed = node.runStatus === 'failed';
+    return '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:9px;padding:8px;border:1px solid rgba(37,99,235,.28);border-radius:9px;background:rgba(239,246,255,.72);font-size:11px;color:#1e3a5f">'
+        + '<span title="' + escapeAttr(sessionId) + '">' + (failed ? '\u4f1a\u8bdd\u5df2\u4fdd\u7559\uff0c\u53ef\u7ee7\u7eed\u6392\u67e5' : '\u5df2\u540c\u6b65\u5230 Hermes \u4f1a\u8bdd') + '</span>'
+        + '<button type="button" class="secondary-btn" data-hermes-open-session style="height:26px;padding:0 8px;font-size:10px">\u5728 Hermes \u4e2d\u7ee7\u7eed</button>'
+        + (node.hermesResult ? '<button type="button" class="secondary-btn" data-hermes-save-memory style="height:26px;padding:0 8px;font-size:10px">\u6c89\u6dc0\u5c97\u4f4d\u8bb0\u5fc6</button>' : '')
+        + '<button type="button" class="secondary-btn" data-hermes-new-session style="height:26px;padding:0 8px;font-size:10px">\u65b0\u4f1a\u8bdd</button></div>';
+}
+function hermesResultMarkdown(node){
+    const result=node?.hermesResult || {};const supplied=String(result.report_markdown || '').trim();if(supplied)return supplied;const recommendations=Array.isArray(result.recommendations)?result.recommendations:[];const gaps=Array.isArray(result.gaps)?result.gaps:[];
+    const lines=[`# Hermes ${node?.hermesProfile || '\u5c97\u4f4d\u5206\u6790'}\uff5c\u8f93\u51fa\u7d20\u6750`,'','## \u5206\u6790\u4efb\u52a1','',String(node?.hermesTask || '').trim() || '\uff08\u672a\u586b\u5199\uff09','','## \u5206\u6790\u7ed3\u8bba','',String(result.summary || '').trim() || '\uff08\u672a\u8fd4\u56de\u7ed3\u8bba\uff09'];
+    if(recommendations.length){
+        lines.push('','## \u53ef\u91c7\u7eb3\u5efa\u8bae','');
+        recommendations.forEach((item,index)=>{
+            lines.push(`### ${index+1}. [${item.priority || 'P1'}] ${item.title || '\u5efa\u8bae'}`,'',item.evidence ? `- \u4f9d\u636e\uff1a${item.evidence}` : '',item.proposed_content ? `- \u5efa\u8bae\uff1a${item.proposed_content}` : '');
+        });
+    }
+    if(gaps.length)lines.push('','## \u5f85\u8865\u5145\u4fe1\u606f','',...gaps.map(item=>`- ${item}`));
+    return lines.filter((item,index)=>item || index===0 || lines[index-1]).join('\n').trim();
+}
+function hermesOutputMaterialFor(node){
+    if(!node)return null;
+    const known=nodes.find(item=>item.id===node.hermesOutputNodeId && opportunityNodeKind(item)==='result');
+    if(known)return known;
+    return nodes.find(item=>opportunityNodeKind(item)==='result' && item.data?.hermesSourceNodeId===node.id) || null;
+}
+function createHermesOutputMaterial(node,{newVersion=false}={}){
+    if(!node?.hermesResult || !window.ProductOpportunityWorkflow?.createResult)return null;
+    const existing=hermesOutputMaterialFor(node);
+    if(existing && !newVersion){node.hermesOutputNodeId=existing.id;const reportUrl=node.hermesReportUrl || String(node?.hermesResult?.report_preview_url || '');if(reportUrl)existing.data={...(existing.data || {}),htmlReportUrl:reportUrl,content:hermesResultMarkdown(node)};return existing;}
+    const prior=nodes.filter(item=>opportunityNodeKind(item)==='result' && item.data?.hermesSourceNodeId===node.id);
+    if(newVersion)prior.forEach(item=>{item.status='old';item.data={...(item.data || {}),current:false};});
+    const output=window.ProductOpportunityWorkflow.createResult({
+        x:Number(node.x || 0)+Math.max(440,Number(node.w || 390)+54),
+        y:Number(node.y || 0)+Math.min(180,prior.length*44),
+        title:`Hermes ${node.hermesProfile || '\u5c97\u4f4d\u5206\u6790'}\uff5c\u8f93\u51fa\u7d20\u6750`,
+        status:'current',
+        data:{parentNodeId:node.id,hermesSourceNodeId:node.id,hermesProfile:node.hermesProfile || '',hermesTaskId:node.hermesTaskId || '',hermesSessionId:node.hermesSessionId || '',htmlReportUrl:node.hermesReportUrl || String(node?.hermesResult?.report_preview_url || ''),content:hermesResultMarkdown(node),outputFields:{},outputVersion:prior.length+1,current:true,source:'hermes-agent'}
+    });
+    nodes.push(output);
+    if(!connections.some(edge=>edge?.from===node.id && edge?.to===output.id))connections.push({id:uid('c'),from:node.id,to:output.id,channel:'opportunity',relation:'produces',label:opportunityRelationLabel('produces')});
+    node.hermesOutputNodeId=output.id;
+    return output;
+}
+function ensureHermesOutputMaterialCards(){
+    let changed=false;
+    nodes.filter(node=>node?.type==='hermes-agent' && node.hermesResult).forEach(node=>{
+        const output=hermesOutputMaterialFor(node) || createHermesOutputMaterial(node);
+        if(output && node.hermesOutputNodeId!==output.id){node.hermesOutputNodeId=output.id;changed=true;}
+        if(output && !connections.some(edge=>edge?.from===node.id && edge?.to===output.id)){
+            connections.push({id:uid('c'),from:node.id,to:output.id,channel:'opportunity',relation:'produces',label:opportunityRelationLabel('produces')});changed=true;
+        }
+    });
+    return changed;
+}
+function focusHermesOutputMaterial(nodeId){
+    const source=nodes.find(item=>item.id===nodeId);const output=hermesOutputMaterialFor(source);
+    if(!output)return;
+    selected.clear();selected.add(output.id);focusCanvasNode(output.id);refreshSelectionVisuals();render();
+}
+function hermesResultHtml(node){
+    const result = node.hermesResult;
+    if(!result) return hermesSessionHtml(node);
+    const output=hermesOutputMaterialFor(node);
+    if(output)return '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding-top:9px;border-top:1px solid rgba(148,163,184,.28);font-size:11px;color:#334155"><span>已生成输出素材卡，可双击富文本阅读。</span><button type="button" class="secondary-btn" data-hermes-open-output style="height:28px;padding:0 8px;font-size:11px">查看输出</button></div>' + hermesSessionHtml(node);
+    const recommendations = Array.isArray(result.recommendations) ? result.recommendations : [];
+    const gaps = Array.isArray(result.gaps) ? result.gaps : [];
+    const cards = recommendations.map((item, index) => '<div style="border:1px solid rgba(148,163,184,.42);border-radius:10px;padding:9px;margin-top:8px;background:rgba(248,250,252,.7)">'
+        + '<div style="display:flex;justify-content:space-between;gap:8px;font-weight:700;font-size:12px"><span>' + escapeHtml(item.title || '\u5efa\u8bae') + '</span><span style="color:#2563eb">' + escapeHtml(item.priority || 'P1') + '</span></div>'
+        + (item.evidence ? '<div style="font-size:11px;line-height:1.45;color:#64748b;margin-top:5px">' + escapeHtml(item.evidence) + '</div>' : '')
+        + (item.proposed_content ? '<div style="font-size:11px;line-height:1.5;color:#0f172a;margin-top:5px;white-space:pre-wrap">' + escapeHtml(item.proposed_content) + '</div>' : '')
+        + '<div style="display:flex;gap:6px;margin-top:7px"><button type="button" class="secondary-btn" data-hermes-adopt-prompt="' + index + '" style="height:28px;padding:0 8px;font-size:11px">\u91c7\u7eb3\u4e3a\u63d0\u793a\u8bcd</button><button type="button" class="secondary-btn" data-hermes-adopt-task="' + index + '" style="height:28px;padding:0 8px;font-size:11px">\u521b\u5efa\u5f85\u529e\u5361</button></div></div>').join('');
+    return '<div style="margin-top:10px;padding-top:9px;border-top:1px solid rgba(148,163,184,.28)"><div style="font-size:11px;font-weight:700;color:#334155">\u5206\u6790\u7ed3\u8bba</div><div style="font-size:11px;line-height:1.5;color:#334155;white-space:pre-wrap;margin-top:4px">' + escapeHtml(result.summary || '') + '</div>' + cards + (gaps.length ? '<div style="font-size:11px;color:#9a3412;margin-top:8px">\u5f85\u8865\u5145\uff1a' + escapeHtml(gaps.join('、')) + '</div>' : '') + hermesSessionHtml(node) + '</div>';
+}function renderHermesAgentBody(node){
+    const wrap = document.createElement('div');
+    wrap.className = 'llm-body';
+    const cards = hermesInputCards(node);
+    const activeProfile=activeHermesProfileId(node.hermesProfile);
+    const options = hermesProfiles().map(profile => '<option value="' + escapeAttr(profile.id) + '"' + (activeProfile === profile.id ? ' selected' : '') + (profile.available === false ? ' disabled' : '') + '>' + escapeHtml(profile.label || profile.id) + '</option>').join('');
+    wrap.innerHTML = '<div style="font-size:11px;color:#64748b;line-height:1.45;margin-bottom:8px">\u4f7f\u7528\u672c\u673a Hermes \u5c97\u4f4d\u8bfb\u53d6\u8fde\u63a5\u7d20\u6750\uff0c\u53ea\u8fd4\u56de\u5efa\u8bae\uff0c\u4e0d\u4f1a\u81ea\u52a8\u6539\u56fe\u6216\u4fee\u6539\u7d20\u6750\u3002</div>'
+        + '<label class="field" style="margin-bottom:8px"><div class="setting-title">Hermes \u5c97\u4f4d</div><select class="select-lite hermes-profile" style="width:100%">' + options + '</select></label>'
+        + '<label class="field"><div class="setting-title">\u5206\u6790\u4efb\u52a1</div><textarea class="llm-input-area hermes-task" style="height:84px" placeholder="\u8bf7\u5199\u660e\u5e0c\u671b\u5c97\u4f4d\u89e3\u51b3\u7684\u95ee\u9898">' + escapeHtml(node.hermesTask || '') + '</textarea></label>'
+        + '<div style="font-size:11px;color:#64748b;margin-top:7px">\u5df2\u8fde\u63a5 ' + cards.length + ' \u9879\u7d20\u6750\uff08\u56fe\u7247\u3001\u6587\u4ef6\u3001\u8868\u683c\u3001\u6587\u672c\u3001\u5206\u6790\u7ed3\u679c\uff0c\u4e0a\u9650 48 \u9879\uff09</div>'
+        + '<div class="gen-run-row mt-2"><button class="llm-run hermes-run ' + (node.running ? 'running' : '') + '" type="button" ' + (node.running ? 'disabled' : '') + '><i data-lucide="briefcase-business" class="w-4 h-4"></i>' + (node.running ? '\u5206\u6790\u4e2d' : '\u8c03\u7528 Hermes \u5206\u6790') + '</button></div>'
+        + (node.hermesError ? '<div style="font-size:11px;color:#dc2626;line-height:1.45;margin-top:8px">' + escapeHtml(node.hermesError) + '</div>' : '') + hermesResultHtml(node);
+    const profile = wrap.querySelector('.hermes-profile');
+    const task = wrap.querySelector('.hermes-task');
+    profile.onmousedown = task.onmousedown = event => event.stopPropagation();
+    profile.onchange = event => {
+        if(node.hermesProfile !== event.target.value){
+            node.hermesProfile = event.target.value;
+            node.hermesSessionId = '';
+        }
+        scheduleSave();
+    };
+    task.oninput = event => { node.hermesTask = event.target.value; scheduleSave(); };
+    bindScrollableText(task);
+    wrap.querySelector('.hermes-run').onclick = event => { event.stopPropagation(); runHermesAgentNode(node.id); };
+    wrap.querySelectorAll('[data-hermes-adopt-prompt]').forEach(button => button.onclick = event => { event.stopPropagation(); adoptHermesRecommendation(node.id, Number(button.dataset.hermesAdoptPrompt), 'prompt'); });
+    wrap.querySelectorAll('[data-hermes-adopt-task]').forEach(button => button.onclick = event => { event.stopPropagation(); adoptHermesRecommendation(node.id, Number(button.dataset.hermesAdoptTask), 'task'); });
+    wrap.querySelectorAll('[data-hermes-open-session]').forEach(button => button.onclick = event => { event.stopPropagation(); openHermesAgentSession(node.id); });
+    wrap.querySelectorAll('[data-hermes-open-output]').forEach(button => button.onclick = event => { event.stopPropagation(); focusHermesOutputMaterial(node.id); });
+    wrap.querySelectorAll('[data-hermes-save-memory]').forEach(button => button.onclick = event => { event.stopPropagation(); saveHermesAgentMemory(node.id); });
+    wrap.querySelectorAll('[data-hermes-new-session]').forEach(button => button.onclick = event => { event.stopPropagation(); startNewHermesSession(node.id); });
+    if(!hermesProfilesCache && !hermesProfileRefreshPendingNodes.has(node.id)){
+        hermesProfileRefreshPendingNodes.add(node.id);
+        void loadHermesProfiles()
+            .then(() => { if(nodes.some(item => item.id === node.id)) refreshNodes([node.id]); })
+            .finally(() => { hermesProfileRefreshPendingNodes.delete(node.id); });
+    }
+    return wrap;
+}
+function adoptHermesRecommendation(nodeId, index, kind){
+    const node = nodes.find(item => item.id === nodeId);
+    const item = node && node.hermesResult && node.hermesResult.recommendations && node.hermesResult.recommendations[index];
+    if(!node || !item) return;
+    pushUndo();
+    const created = addPromptNode({x:(node.x || 0) + (node.w || 390) + 54, y:(node.y || 0) + 42 + index * 96});
+    created.text = item.proposed_content || item.title || '';
+    if(kind === 'task') created.hermesAction = true;
+    selected.clear(); selected.add(created.id);
+    render();
+    scheduleSave();
+}
+function hermesMemoryDraft(node){
+    const summary = String(node.hermesResult?.summary || '').trim();
+    return [
+        '\u4ec5\u4fdd\u7559\u5df2\u786e\u8ba4\u3001\u53ef\u590d\u7528\u7684\u5c97\u4f4d\u5224\u65ad\u6807\u51c6\uff0c\u4e0d\u8981\u5199\u5165\u672a\u9a8c\u8bc1\u4e8b\u5b9e\u6216\u4e34\u65f6\u7d20\u6750\u7ed3\u8bba\u3002',
+        '\u4efb\u52a1\uff1a' + String(node.hermesTask || '').trim(),
+        '\u5df2\u786e\u8ba4\u7ed3\u8bba\uff1a' + summary,
+    ].filter(Boolean).join('\n');
+}
+async function openHermesAgentSession(nodeId){
+    const node = nodes.find(item => item.id === nodeId);
+    if(!node?.hermesSessionId) return;
+    try {
+        const response = await fetch('/api/hermes-agent/sessions/open', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({profile:activeHermesProfileId(node.hermesProfile), session_id:node.hermesSessionId})});
+        if(!response.ok) throw new Error(await responseErrorMessage(response, 'Unable to open Hermes session.'));
+        setStatus('已在 Hermes 中打开连续会话');
+    } catch(error) {
+        alert(error?.message || String(error));
+    }
+}
+async function saveHermesAgentMemory(nodeId){
+    const node = nodes.find(item => item.id === nodeId);
+    if(!node) return;
+    const note = window.prompt('确认后写入当前 Hermes 岗位的长期记忆；请删除不适合复用的临时结论。', hermesMemoryDraft(node));
+    if(note === null) return;
+    try {
+        const response = await fetch('/api/hermes-agent/memory', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({profile:activeHermesProfileId(node.hermesProfile), session_id:node.hermesSessionId || '', canvas_id:canvas?.id || '', note})});
+        if(!response.ok) throw new Error(await responseErrorMessage(response, 'Unable to save Hermes memory.'));
+        node.hermesMemorySavedAt = Date.now();
+        scheduleSave();
+        setStatus('已写入 Hermes 岗位记忆，下次新会话将读取');
+    } catch(error) {
+        alert(error?.message || String(error));
+    }
+}
+function startNewHermesSession(nodeId){
+    const node = nodes.find(item => item.id === nodeId);
+    if(!node?.hermesSessionId || !window.confirm('下次运行将创建新的 Hermes 会话；当前会话记录仍会保留。')) return;
+    node.hermesSessionId = '';
+    scheduleSave();
+    refreshNodes([node.id]);
+}async function runHermesAgentNode(nodeId){
+    const node = nodes.find(item => item.id === nodeId);
+    if(!node || node.running) return;
+    const task = String(node.hermesTask || '').trim();
+    if(!task){ alert('\u8bf7\u5148\u586b\u5199 Hermes \u5206\u6790\u4efb\u52a1\u3002'); return; }
+    node.running = true; node.runStatus = 'running'; node.hermesError = ''; refreshNodes([node.id]);
+    try {
+        const response = await fetch('/api/hermes-agent/tasks', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({profile:activeHermesProfileId(node.hermesProfile), task, canvas_id:canvas && canvas.id || '', session_id:node.hermesSessionId || '', context:{canvas_id:canvas && canvas.id || '', cards:hermesInputCards(node)}})});
+        if(!response.ok) throw new Error(await responseErrorMessage(response, 'Hermes task creation failed'));
+        const created = await response.json();
+        node.hermesTaskId = created.task_id || '';
+        let status = created;
+        for(let attempt = 0; attempt < 250; attempt++){
+            await new Promise(resolve => setTimeout(resolve, 1200));
+            const taskResponse = await fetch('/api/hermes-agent/tasks/' + encodeURIComponent(node.hermesTaskId));
+            if(!taskResponse.ok) throw new Error(await responseErrorMessage(taskResponse, 'Hermes task lookup failed'));
+            status = await taskResponse.json();
+            if(status.status === 'succeeded' || status.status === 'failed') break;
+        }
+        node.hermesSessionId = status.hermes_session_id || node.hermesSessionId || '';
+        node.hermesSessionSource = status.session_source || 'genmap';
+        if(status.status !== 'succeeded'){
+            const sessionNote = node.hermesSessionId ? ' Hermes \u4f1a\u8bdd\u5df2\u4fdd\u7559\uff0c\u53ef\u5728 Hermes \u4e2d\u7ee7\u7eed\u6392\u67e5\u6216\u7a0d\u540e\u91cd\u8bd5\u3002' : '';
+            throw new Error((status.error || 'Hermes task did not return a result.') + sessionNote);
+        }
+        node.hermesResult = status.result || null;
+        node.hermesReportUrl = String(status.report_preview_url || node.hermesResult?.report_preview_url || '').trim();
+        const output=createHermesOutputMaterial(node,{newVersion:true});
+        if(output){selected.clear();selected.add(output.id);}
+        node.runStatus = 'done';
+    } catch(error) {
+        node.hermesError = error && error.message || String(error);
+        node.runStatus = 'failed';
+    } finally {
+        node.running = false;
+        refreshNodes([node.id]);
+        scheduleSave();
+    }
 }
 function renderLLMNodePane(container, node){
     const connectedInput = llmInputText(node);
@@ -18016,6 +18729,11 @@ document.querySelectorAll('[data-manager-tab]').forEach(btn => {
 assetManagerModal?.addEventListener('change', event => {
     let shouldRender = false;
     const assetCheck = event.target.closest?.('[data-manager-asset-check]');
+    const assetTarget = event.target.closest?.('[data-manager-asset-target]');
+    if(assetTarget){
+        assetManagerTargetKey = assetTarget.value || '';
+        shouldRender = true;
+    }
     if(assetCheck){
         if(assetCheck.checked) managerSelectedAssetIds.add(assetCheck.dataset.managerAssetCheck);
         else managerSelectedAssetIds.delete(assetCheck.dataset.managerAssetCheck);
@@ -18069,6 +18787,15 @@ assetManagerModal?.addEventListener('drop', event => {
 });
 assetManagerModal?.addEventListener('click', async event => {
     const assetLib = event.target.closest?.('[data-manager-asset-lib]');
+    const assetTransfer = event.target.closest?.('[data-manager-asset-copy], [data-manager-asset-move]');
+    if(assetTransfer){
+        try {
+            await transferSelectedCanvasAssets(assetTransfer.hasAttribute('data-manager-asset-copy') ? 'copy' : 'move');
+        } catch(error) {
+            showErrorModal(error?.message || String(error), '\u7d20\u6750\u8f6c\u79fb\u5931\u8d25');
+        }
+        return;
+    }
     if(assetLib){ activeCanvasAssetLibraryId = assetLib.dataset.managerAssetLib || ''; activeCanvasAssetCategoryId = ''; managerSelectedAssetIds.clear(); renderAssetManager(); return; }
     const assetCat = event.target.closest?.('[data-manager-asset-cat]');
     if(assetCat){ activeCanvasAssetCategoryId = assetCat.dataset.managerAssetCat || ''; managerSelectedAssetIds.clear(); renderAssetManager(); return; }
@@ -19336,8 +20063,9 @@ function canConnect(fromId, toId){
         const allowPrompt = Boolean(to.showPrompt) && ['prompt','promptGroup','loop','llm'].includes(from.type);
         return allowImage || allowPrompt;
     }
-    if(to.type === 'llm') return ['prompt','loop','promptGroup','llm','image','group','output'].includes(from.type);
+    if(to.type === 'llm' || to.type === 'hermes-agent') return ['prompt','loop','promptGroup','llm','image','group','output'].includes(from.type);
     if(from.type === 'llm') return CANVAS_GENERATOR_TYPES.includes(to.type);
+    if(from.type === 'hermes-agent') return false;
     return CANVAS_GENERATOR_TYPES.includes(to.type) && ['image','prompt','loop','group','promptGroup','output','llm'].includes(from.type);
 }
 function sanitizeConnections(){
@@ -19346,6 +20074,12 @@ function sanitizeConnections(){
         if(isSemanticConnection(connection)){
             if(connection.channel === 'opportunity'){
                 connection.relation = connection.relation || 'derives';
+                connection.label = connection.label || connection.relation;
+                connection.id = connection.id || uid('c');
+                return true;
+            }
+            if(connection.channel === 'asset'){
+                connection.relation = connection.relation || 'detail_slice';
                 connection.label = connection.label || connection.relation;
                 connection.id = connection.id || uid('c');
                 return true;
@@ -19522,7 +20256,8 @@ function updateGroupMembership(movedNodes){
         {childType:'image', groupType:'group'},
         {childType:'prompt', groupType:'group'},
         {childType:'prompt', groupType:'promptGroup'},
-        {childType:'saima-asset', groupType:'group'}
+        {childType:'saima-asset', groupType:'group'},
+        {childType:'opportunity-card', groupType:'group'}
     ];
     let changed = false;
     const handoffGroupConnections = (group, child) => {
@@ -19615,7 +20350,7 @@ function renderLinks(){
             ? window.SaimaWorkflow.normalizeRelation(c.relation || c.kind)
             : (c.relation || c.kind || 'leads_to');
         const semanticClass = semantic
-            ? ` saima-semantic saima-relation--${String(relation).replace(/[^a-z_]/g, '')}`
+            ? (c.channel === 'asset' ? (' asset-semantic asset-relation--' + String(relation).replace(/[^a-z_]/g, '')) : (' saima-semantic saima-relation--' + String(relation).replace(/[^a-z_]/g, '')))
             : '';
         linksEl.appendChild(pathEl(a.x, a.y, b.x, b.y, `link${semanticClass}${relClass}`));
         const deleteButton = linkDeleteButton(c, a, b);
@@ -19623,7 +20358,7 @@ function renderLinks(){
         linkControlsEl.appendChild(deleteButton);
         if(semantic){
             const label = document.createElement('div');
-            label.className = 'saima-semantic-label';
+            label.className = c.channel === 'asset' ? 'asset-semantic-label' : 'saima-semantic-label';
             label.textContent = c.label || window.SaimaWorkflow?.relationLabel?.(relation) || relation;
             label.title = label.textContent;
             label.style.left = `${(a.x + b.x) / 2}px`;

@@ -1,0 +1,15 @@
+name: dataops
+version: 1.0.0
+description: "Analyze product, market, competitor and listing data with auditable charts and recommendations."
+hermes_requires: ">=0.12.0"
+author: "GenMap"
+license: "Proprietary"
+env_requires:
+  - name: HENGPURA_API_KEY
+    description: "Local GPT-5.6-terra compatible API key; never committed."
+    required: true
+distribution_owned:
+  - SOUL.md
+  - config.yaml
+  - distribution.yaml
+  - .env.template

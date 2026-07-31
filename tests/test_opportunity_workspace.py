@@ -105,6 +105,19 @@ class OpportunitySystemTemplateTests(unittest.TestCase):
         self.assertIn("opportunity-chart-wordcloud", canvas_source)
         self.assertIn("opportunity-chart-wordcloud", canvas_css)
 
+    def test_fantasy_life_force_portrait_template_preserves_identity_and_separates_references(self):
+        library = opportunity_workspace.default_template_library()
+        portrait = library["node_templates"]["fantasy-life-force-portrait"]
+
+        self.assertTrue(portrait["immutable"])
+        self.assertEqual(portrait["category"], "\u751f\u6210")
+        self.assertEqual(portrait["input_requirements"][0]["name"], "\u4eba\u50cf\u7d20\u6750\u6216\u521b\u4f5c\u7b80\u62a5")
+        self.assertTrue(portrait["input_requirements"][0]["required"])
+        self.assertIn("\u4e25\u683c\u4fdd\u6301\u539f\u4eba\u7269\u8eab\u4efd", portrait["prompt"])
+        self.assertIn("\u81f3\u5c11\u6539\u53d8", portrait["prompt"])
+        self.assertIn("\u53c2\u8003\u56fe\u8131\u654f\u8bb0\u5f55", portrait["output_requirements"])
+        self.assertIn("portrait_prompt", portrait["output_fields"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3271,5 +3271,31 @@
     "rh_workflows": [],
     "volcengine_project_name": "",
     "volcengine_region": ""
+  },
+  {
+    "id": "gemini-cli",
+    "name": "Antigravity CLI",
+    "base_url": "",
+    "protocol": "gemini-cli",
+    "image_request_mode": "openai",
+    "image_generation_endpoint": "",
+    "image_edit_endpoint": "",
+    "enabled": true,
+    "primary": false,
+    "image_models": [
+      "auto"
+    ],
+    "chat_models": [
+      "auto"
+    ],
+    "video_models": [],
+    "model_names": {},
+    "model_protocols": {},
+    "ms_loras": [],
+    "ms_defaults_version": 0,
+    "rh_apps": [],
+    "rh_workflows": [],
+    "volcengine_project_name": "",
+    "volcengine_region": ""
   }
 ]

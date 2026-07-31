@@ -26,6 +26,7 @@ import math
 import shlex
 import functools
 import html
+from html.parser import HTMLParser
 import copy
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -2733,6 +2734,216 @@ class CanvasLLMRequest(BaseModel):
     analysis_profile: str = ""
     json_mode: bool = False
 
+
+# --- Local Hermes Agent bridge -------------------------------------------------
+# The bridge invokes only locally installed, allow-listed Hermes profiles.
+# Agents receive a read-only material manifest and cannot mutate canvas files.
+# Current canvas roles are deliberately broad so users choose the professional
+# lens without needing the former six-stage taxonomy.
+HERMES_PROFILE_CATALOG: Dict[str, Dict[str, str]] = {
+    "dataops": {
+        "label": "\u6570\u636e\u8fd0\u8425",
+        "description": "Analyze product, market, competitor and listing data with auditable charts and recommendations.",
+    },
+    "visualops": {
+        "label": "\u89c6\u89c9\u8fd0\u8425",
+        "description": "Analyze image and video creative, then prepare reusable visual rules and GPT-Image-2 prompt plans.",
+    },
+    "productops": {
+        "label": "\u4ea7\u54c1\u8fd0\u8425",
+        "description": "Complete product facts, audience needs, selling points, SKU, pricing and listing-readiness information.",
+    },
+}
+
+def hermes_profile_catalog_entry(profile_id: str) -> Dict[str, str]:
+    return HERMES_PROFILE_CATALOG.get(profile_id) or {}
+
+
+HERMES_PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+HERMES_TASKS: Dict[str, Dict[str, Any]] = {}
+HERMES_TASK_LOCK = Lock()
+HERMES_TASK_TIMEOUT_SECONDS = 300
+HERMES_AGENT_RUN_DIR = os.path.join(DATA_DIR, "hermes_agent_runs")
+HERMES_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{5,179}$")
+
+
+HERMES_TASK_ID_RE = re.compile(r"^hermes_[a-f0-9]{32}$")
+
+
+def normalize_hermes_task_id(value: Any) -> str:
+    task_id = hermes_text(value, 64)
+    if not HERMES_TASK_ID_RE.fullmatch(task_id):
+        raise HTTPException(status_code=400, detail="Invalid Hermes task id.")
+    return task_id
+
+
+def hermes_report_url(task_id: str) -> str:
+    return f"/api/hermes-agent/tasks/{normalize_hermes_task_id(task_id)}/report.html"
+
+
+def hermes_report_path(task_id: str) -> str:
+    return os.path.join(HERMES_AGENT_RUN_DIR, normalize_hermes_task_id(task_id), "report.html")
+
+
+HERMES_REPORT_ALLOWED_TAGS = {"article", "section", "header", "footer", "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "em", "i", "small", "mark", "br", "hr", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "blockquote", "pre", "code", "figure", "figcaption", "svg", "g", "path", "line", "polyline", "polygon", "rect", "circle", "ellipse", "text", "tspan", "title", "style"}
+HERMES_REPORT_VOID_TAGS = {"br", "hr", "path", "line", "polyline", "polygon", "rect", "circle", "ellipse"}
+HERMES_REPORT_STYLE_UNSAFE = re.compile(r"(?:url\s*\(|@import|expression\s*\(|javascript\s*:|behavior\s*:|-moz-binding)", re.I)
+
+
+def hermes_report_safe_style(value: Any) -> str:
+    style = str(value or "").strip()[:4000]
+    return "" if HERMES_REPORT_STYLE_UNSAFE.search(style) else style
+
+
+class HermesReportHtmlSanitizer(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True); self.parts: List[str] = []; self.skip_depth = 0; self.in_style = False
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        tag = tag.lower()
+        if tag in {"script", "iframe", "object", "embed", "form", "link", "base", "img", "video", "audio"}:
+            self.skip_depth += 1; return
+        if self.skip_depth or tag not in HERMES_REPORT_ALLOWED_TAGS: return
+        allowed = []
+        for key, value in attrs:
+            key = key.lower(); value = str(value or "")
+            if key.startswith("on") or key in {"href", "src", "srcset", "action", "formaction", "xmlns"}: continue
+            if key in {"class", "title", "role", "id"} or key.startswith("aria-"):
+                allowed.append((key, value[:500])); continue
+            if key == "style":
+                safe = hermes_report_safe_style(value)
+                if safe: allowed.append((key, safe))
+                continue
+            if tag in {"svg", "g", "path", "line", "polyline", "polygon", "rect", "circle", "ellipse", "text", "tspan"} and key in {"viewbox", "points", "d", "x", "y", "x1", "x2", "y1", "y2", "cx", "cy", "r", "rx", "ry", "width", "height", "fill", "stroke", "stroke-width", "opacity", "transform", "text-anchor", "font-size"}:
+                allowed.append((key, value[:500]))
+        self.parts.append("<" + tag + "".join(f' {key}="{html.escape(value, quote=True)}"' for key, value in allowed) + (" />" if tag in HERMES_REPORT_VOID_TAGS else ">"))
+        if tag == "style": self.in_style = True
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if self.skip_depth:
+            if tag in {"script", "iframe", "object", "embed", "form", "link", "base", "img", "video", "audio"}: self.skip_depth -= 1
+            return
+        if tag == "style": self.in_style = False
+        if tag in HERMES_REPORT_ALLOWED_TAGS and tag not in HERMES_REPORT_VOID_TAGS: self.parts.append(f"</{tag}>")
+    def handle_data(self, data: str) -> None:
+        if not self.skip_depth: self.parts.append(hermes_report_safe_style(data) if self.in_style else html.escape(data))
+
+
+def sanitize_hermes_report_html(value: Any) -> str:
+    parser = HermesReportHtmlSanitizer()
+    try: parser.feed(hermes_text(value, 28000)); parser.close()
+    except Exception: return ""
+    return "".join(parser.parts).strip()
+
+
+def hermes_direct_report_html(title: str, fragment: str) -> str:
+    safe_title = html.escape(hermes_text(title, 180) or "Hermes ????")
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{safe_title}</title><style>:root{{font-family:"PingFang SC","Microsoft YaHei",Arial,sans-serif;color:#172033;background:#f5f7fb}}*{{box-sizing:border-box}}body{{margin:0;padding:30px;line-height:1.7}}main{{max-width:1120px;margin:auto;background:#fff;border:1px solid #dfe7f3;border-radius:18px;padding:38px;box-shadow:0 12px 34px rgba(15,23,42,.08)}}h1,h2,h3{{color:#102a43;line-height:1.3}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #dfe7f3;padding:9px;text-align:left}}th{{background:#f8fafc}}figure{{margin:24px 0;padding:16px;border:1px solid #dbe4f0;border-radius:12px}}svg{{max-width:100%;height:auto}}@media(max-width:680px){{body{{padding:12px}}main{{padding:20px}}}}</style></head><body><main>{fragment or '<p>???????</p>'}</main></body></html>"""
+
+
+def hermes_report_markdown(result: Dict[str, Any], profile_id: str = "", user_task: str = "") -> str:
+    supplied = hermes_text(result.get("report_markdown"), 18000)
+    if supplied:
+        return supplied
+    recommendations = result.get("recommendations") if isinstance(result.get("recommendations"), list) else []
+    gaps = result.get("gaps") if isinstance(result.get("gaps"), list) else []
+    lines = [f"# Hermes {hermes_text(profile_id, 80) or '????'}??", "", "## ????", hermes_text(user_task, 3000) or "?????", "", "## ????", hermes_text(result.get("summary"), 10000) or "???????"]
+    if recommendations:
+        lines.extend(["", "## ?????"])
+        for index, item in enumerate(recommendations[:6], start=1):
+            if isinstance(item, dict):
+                lines.extend(["", f"### {index}. [{hermes_text(item.get('priority'), 8) or 'P1'}] {hermes_text(item.get('title'), 160) or '??'}", hermes_text(item.get("evidence"), 1400), hermes_text(item.get("proposed_content"), 3000)])
+    if gaps:
+        lines.extend(["", "## ?????", *[f"- {hermes_text(item, 500)}" for item in gaps[:8]]])
+    return "\n".join(lines).strip()
+
+
+def hermes_report_html(title: str, markdown: str) -> str:
+    def chart_html(raw: str) -> str:
+        try:
+            chart = json.loads(raw)
+            chart_type = str(chart.get("type") or "").lower()
+            labels = [str(item)[:80] for item in chart.get("labels", [])[:12]]
+            values = [float(item) for item in chart.get("values", [])[:12]]
+            if chart_type not in {"bar", "line", "pie", "wordcloud"} or not labels or len(labels) != len(values) or any(not math.isfinite(item) for item in values):
+                raise ValueError("invalid chart")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return f'<pre><code>{html.escape(raw)}</code></pre>'
+        chart_title = html.escape(str(chart.get("title") or "????")[:120])
+        unit = str(chart.get("unit") or "")[:24]
+        colors = ("#2563eb", "#16a34a", "#f97316", "#9333ea", "#dc2626", "#0891b2", "#ca8a04", "#4f46e5")
+        if chart_type == "pie" and sum(max(value, 0) for value in values) > 0:
+            total = sum(max(value, 0) for value in values); cursor = 0; segments = []; legend = []
+            for index, (label, value) in enumerate(zip(labels, values)):
+                percent = max(value, 0) / total * 100; color = colors[index % len(colors)]; segments.append(f"{color} {cursor:.1f}% {cursor + percent:.1f}%"); cursor += percent; legend.append(f'<div><i style="background:{color}"></i>{html.escape(label)} ? {percent:.1f}%</div>')
+            body = f'<div class="pie"><i class="disc" style="background:conic-gradient({", ".join(segments)})"></i><div class="legend">{"".join(legend)}</div></div>'
+        elif chart_type == "line":
+            width, height, pad = 680, 230, 30; low, high = min(values), max(values); spread = max(1, high - low); points = []; dots = []
+            for index, value in enumerate(values):
+                x = pad + (width - pad * 2) * (0.5 if len(values) == 1 else index / (len(values) - 1)); y = height - pad - (value - low) / spread * (height - pad * 2); points.append(f"{x:.1f},{y:.1f}"); dots.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4"><title>{html.escape(labels[index])}?{html.escape(f"{value:,.2f}".rstrip("0").rstrip("."))}{html.escape(unit)}</title></circle>')
+            body = f'<div class="line"><svg viewBox="0 0 {width} {height}" role="img" aria-label="{chart_title}"><polyline points="{" ".join(points)}" />{"".join(dots)}</svg></div>'
+        elif chart_type == "wordcloud":
+            top = max(max(values), 1); body = '<div class="wordcloud">' + ''.join(f'<span style="font-size:{14 + min(24, max(value, 0) / top * 24):.1f}px;color:{colors[index % len(colors)]}">{html.escape(label)}</span>' for index, (label, value) in enumerate(zip(labels, values))) + '</div>'
+        else:
+            top = max(max(abs(value) for value in values), 1); body = '<div class="bars">' + ''.join(f'<div class="bar"><span>{html.escape(label)}</span><i><b style="width:{max(2, abs(value) / top * 100):.1f}%;background:{colors[index % len(colors)]}"></b></i><em>{html.escape(f"{value:,.2f}".rstrip("0").rstrip("."))}{html.escape(unit)}</em></div>' for index, (label, value) in enumerate(zip(labels, values))) + '</div>'
+        return f'<figure class="chart chart-{chart_type}"><figcaption>{chart_title}</figcaption>{body}</figure>'
+
+    lines = str(markdown or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"); blocks = []; index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith("```"):
+            language = line[3:].strip().lower(); code = []; index += 1
+            while index < len(lines) and not lines[index].startswith("```"):
+                code.append(lines[index]); index += 1
+            if index < len(lines): index += 1
+            raw = "\n".join(code); blocks.append(chart_html(raw) if language == "chart" else f'<pre><code>{html.escape(raw)}</code></pre>'); continue
+        text = html.escape(line); match = re.match(r"^(#{1,6})\s+(.+)$", line)
+        if match:
+            level = min(6, len(match.group(1))); blocks.append(f"<h{level}>{html.escape(match.group(2))}</h{level}>")
+        elif re.match(r"^\s*[-*+]\s+", line): blocks.append(f"<p class=\"bullet\">{text}</p>")
+        elif line.strip(): blocks.append(f"<p>{text}</p>")
+        else: blocks.append("<div class=\"space\"></div>")
+        index += 1
+    safe_title = html.escape(hermes_text(title, 180) or "Hermes ????")
+    return f"""<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{safe_title}</title><style>:root{{font-family:\"PingFang SC\",\"Microsoft YaHei\",Arial,sans-serif;color:#172033;background:#f5f7fb}}*{{box-sizing:border-box}}body{{margin:0;padding:30px;line-height:1.7}}main{{max-width:1040px;margin:auto;background:#fff;border:1px solid #dfe7f3;border-radius:18px;padding:38px;box-shadow:0 12px 34px rgba(15,23,42,.08)}}h1,h2,h3,h4{{line-height:1.3;color:#102a43}}h1{{font-size:28px;border-bottom:2px solid #dbeafe;padding-bottom:14px}}h2{{font-size:21px;margin-top:30px}}h3{{font-size:17px;margin-top:24px}}p{{font-size:15px;color:#334155;margin:0 0 8px;white-space:pre-wrap}}.bullet{{padding-left:18px}}.space{{height:10px}}pre{{padding:14px;background:#0f172a;color:#e2e8f0;white-space:pre-wrap;border-radius:10px;overflow:auto}}.chart{{margin:24px 0;padding:18px;border:1px solid #dbe4f0;border-radius:12px;background:#fbfdff}}figcaption{{font-size:16px;font-weight:700;color:#1e3a5f;margin-bottom:14px}}.bar{{display:grid;grid-template-columns:minmax(88px,190px) 1fr minmax(76px,120px);gap:10px;align-items:center;margin:9px 0;font-size:13px}}.bar>i{{height:12px;background:#e7eef8;border-radius:99px;overflow:hidden}}.bar b{{display:block;height:100%;border-radius:99px}}.bar em{{font-style:normal;text-align:right;color:#475569}}.line svg{{display:block;width:100%;height:auto;background:#fff}}.line polyline{{fill:none;stroke:#2563eb;stroke-width:3}}.line circle{{fill:#2563eb}}.pie{{display:flex;align-items:center;gap:24px;flex-wrap:wrap}}.disc{{width:180px;height:180px;border-radius:50%;display:block}}.legend{{display:grid;gap:8px;font-size:13px;color:#475569}}.legend div{{display:flex;gap:8px;align-items:center}}.legend i{{width:10px;height:10px;border-radius:50%;display:inline-block}}.wordcloud{{display:flex;flex-wrap:wrap;gap:14px 18px;align-items:center;padding:10px 4px}}@media(max-width:680px){{body{{padding:12px}}main{{padding:20px}}.bar{{grid-template-columns:90px 1fr}}.bar em{{grid-column:2;text-align:left}}}}</style></head><body><main>{''.join(blocks) or '<p>???????????</p>'}</main></body></html>"""
+
+
+def write_hermes_html_report(run_dir: str, task_id: str, result: Dict[str, Any], profile_id: str, user_task: str) -> str:
+    title = f"Hermes {HERMES_PROFILE_CATALOG.get(profile_id, {}).get('label') or profile_id} \u62a5\u544a"
+    direct_html = sanitize_hermes_report_html(result.get("report_html"))
+    if direct_html:
+        result["report_html"] = direct_html
+        result["report_source"] = "hermes_html"
+        report = hermes_direct_report_html(title, direct_html)
+    else:
+        markdown = hermes_report_markdown(result, profile_id, user_task)
+        result["report_markdown"] = markdown
+        result["report_source"] = "fallback_markdown"
+        report = hermes_report_html(title, markdown)
+    result["report_preview_url"] = hermes_report_url(task_id)
+    Path(os.path.join(run_dir, "report.html")).write_text(report, encoding="utf-8", newline="\n")
+    return result["report_preview_url"]
+
+
+
+class HermesAgentTaskRequest(BaseModel):
+    profile: str = Field(min_length=1, max_length=64)
+    task: str = Field(min_length=1, max_length=8000)
+    context: Dict[str, Any] = Field(default_factory=dict)
+    canvas_id: str = Field(default="", max_length=160)
+    session_id: str = Field(default="", max_length=180)
+
+
+class HermesMemoryCommitRequest(BaseModel):
+    profile: str = Field(min_length=1, max_length=64)
+    note: str = Field(min_length=1, max_length=1800)
+    session_id: str = Field(default="", max_length=180)
+    canvas_id: str = Field(default="", max_length=160)
+
+
+class HermesSessionOpenRequest(BaseModel):
+    profile: str = Field(min_length=1, max_length=64)
+    session_id: str = Field(min_length=6, max_length=180)
+
 def canvas_llm_system_prompt(payload: CanvasLLMRequest) -> str:
     user_prompt = str(getattr(payload, "system_prompt", "") or "").strip()
     if str(getattr(payload, "analysis_profile", "") or "").strip() == "seedance_video_breakdown":
@@ -2875,6 +3086,7 @@ class AssetLibraryAddRequest(BaseModel):
     name: str = ""
     library_id: str = ""
 
+    skip_classification: bool = False
 class AssetLibraryBatchAddRequest(BaseModel):
     category_id: str = ""
     library_id: str = ""
@@ -8060,13 +8272,14 @@ def compact_review_analysis_attachment_block(block, max_chars=CANVAS_LLM_REVIEW_
     prelude_text = "\n".join(prelude[:3])
     field_text = " | ".join(f"{column}={headers[column]}" for column in headers)
     date_range = f"{min(dates)} ~ {max(dates)}" if dates else "\u672a\u63d0\u4f9b"
+    useful_total_text = str(useful_total) if useful_seen else "\u672a\u63d0\u4f9b"
     top_skus = sorted(sku_counts.items(), key=lambda item: (-item[1], item[0]))[:12]
     sku_summary = "\uff1b".join(f"{name}({count})" for name, count in top_skus) or "\u672a\u63d0\u4f9b"
     lines = [
         prelude_text,
         "\u3010\u8bc4\u8bba\u8868\u683c\u7d27\u51d1\u4e0a\u4e0b\u6587\u3011\u539f\u59cb\u6587\u4ef6\u4fdd\u6301\u4e0d\u53d8\uff1b\u91cd\u590d\u8bc4\u8bba\u4ec5\u5728\u672c\u6b21\u6a21\u578b\u8bf7\u6c42\u4e2d\u6309\u51fa\u73b0\u6b21\u6570\u4e0e\u884c\u53f7\u5408\u5e76\u3002",
         f"\u5b57\u6bb5\uff1a{field_text}",
-        f"\u6570\u636e\u53e3\u5f84\uff1a\u8868\u5934\u7b2c {header_row} \u884c\uff1b\u6570\u636e\u884c={len(row_items)-1}\uff1b\u542b\u521d\u8bc4/\u8ffd\u8bc4\u7684\u6709\u6548\u8bb0\u5f55={len(records)}\uff1b\u8bc4\u8bba\u6587\u672c\u805a\u5408\u7ec4={len(groups)}\uff1b\u65f6\u95f4\u8986\u76d6={date_range}\uff1b\u6709\u7528\u6570\u5408\u8ba1={useful_total if useful_seen else '\u672a\u63d0\u4f9b'}",
+        f"\u6570\u636e\u53e3\u5f84\uff1a\u8868\u5934\u7b2c {header_row} \u884c\uff1b\u6570\u636e\u884c={len(row_items)-1}\uff1b\u542b\u521d\u8bc4/\u8ffd\u8bc4\u7684\u6709\u6548\u8bb0\u5f55={len(records)}\uff1b\u8bc4\u8bba\u6587\u672c\u805a\u5408\u7ec4={len(groups)}\uff1b\u65f6\u95f4\u8986\u76d6={date_range}\uff1b\u6709\u7528\u6570\u5408\u8ba1={useful_total_text}",
         f"SKU \u8986\u76d6\uff08Top 12\uff09\uff1a{sku_summary}",
         "\u8bc4\u8bba\u539f\u6587\u8bc1\u636e\uff08\u6bcf\u7ec4\u4fdd\u7559\u51fa\u73b0\u6b21\u6570\u3001\u884c\u53f7\u8303\u56f4\u4e0e\u5173\u8054 SKU\uff09\uff1a",
     ]
@@ -8074,9 +8287,11 @@ def compact_review_analysis_attachment_block(block, max_chars=CANVAS_LLM_REVIEW_
     omitted_groups = 0
     omitted_records = 0
     for group in sorted(groups.values(), key=lambda item: (-len(item["rows"]), item["initial"], item["followup"])):
+        initial_text = group["initial"] or "\u65e0"
+        followup_text = group["followup"] or "\u65e0"
         top_group_skus = sorted(group["skus"].items(), key=lambda item: (-item[1], item[0]))[:3]
         sku_text = "\uff1b".join(f"{name}({count})" for name, count in top_group_skus) or "\u672a\u63d0\u4f9b"
-        entry = f"- \u6b21\u6570={len(group['rows'])}\uff1b\u884c={_review_context_ranges(group['rows'])}\uff1bSKU={sku_text}\uff1b\u521d\u8bc4={group['initial'] or '\u65e0'}\uff1b\u8ffd\u8bc4={group['followup'] or '\u65e0'}"
+        entry = f"- \u6b21\u6570={len(group['rows'])}\uff1b\u884c={_review_context_ranges(group['rows'])}\uff1bSKU={sku_text}\uff1b\u521d\u8bc4={initial_text}\uff1b\u8ffd\u8bc4={followup_text}"
         if used + len(entry) + 1 > max_chars:
             omitted_groups += 1
             omitted_records += len(group["rows"])
@@ -10965,8 +11180,15 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
     mask_refs = [ref for ref in refs if str(ref.get("role") or "").strip().lower() == "mask" or str(ref.get("name") or "").lower().endswith("_mask.png")]
     image_refs = [ref for ref in refs if ref not in mask_refs]
     image_request_mode = effective_image_request_mode(provider, model)
+    # GPT-Image-2 reference edits use a dedicated cURL HTTP/1.1 transport; other httpx calls keep the longer read timeout.
     request_timeout = httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=20.0) if (is_gpt2 or is_apimart or image_request_mode in {"openai-json", "openai-video-proxy", "openai-responses"}) else AI_REQUEST_TIMEOUT
-    async with httpx.AsyncClient(timeout=request_timeout, **api_provider_httpx_options(provider)) as client:
+    # The configured 0dcloud local proxy reliably carries GPT-Image-2 multipart bodies; direct uploads are disconnected upstream.
+    image_edit_transport_options = (
+        {"trust_env": True}
+        if is_gpt2 and provider.get("id") == "custom-api" and image_refs
+        else api_provider_httpx_options(provider)
+    )
+    async with httpx.AsyncClient(timeout=request_timeout, **image_edit_transport_options) as client:
         response = None
         async def post_openai_edits(edit_files=None):
             data = {"model": model, "prompt": prompt, "size": size}
@@ -10992,6 +11214,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
             body_fd, body_path = tempfile.mkstemp(prefix="gpt_image_edit_", suffix=".json")
             os.close(config_fd)
             os.close(body_fd)
+            upload_paths = []
             try:
                 lines = [
                     f"url = {quote(edit_url)}",
@@ -11008,14 +11231,31 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                     file_path = str(getattr(file_obj, "name", "") or "")
                     if not file_path:
                         raise RuntimeError(f"cURL 编辑请求缺少 {field} 文件路径")
-                    form = f"{field}=@{file_path};filename={filename};type={content_type or 'application/octet-stream'}"
+                    # curl.exe cannot reliably open UTF-8/Chinese Windows paths in multipart form values.
+                    # Copy byte-for-byte to an ASCII temporary path; no resizing or recompression occurs.
+                    suffix = os.path.splitext(str(filename or file_path))[1] or ".bin"
+                    upload_fd, upload_path = tempfile.mkstemp(prefix="gpt_image_upload_", suffix=suffix)
+                    os.close(upload_fd)
+                    shutil.copyfile(file_path, upload_path)
+                    upload_paths.append(upload_path)
+                    form = f"{field}=@{upload_path};filename={filename};type={content_type or 'application/octet-stream'}"
                     lines.append(f"form = {quote(form)}")
                 with open(config_path, "w", encoding="utf-8", newline="\n") as config_file:
                     config_file.write("\n".join(lines) + "\n")
-                proc = await asyncio.create_subprocess_exec(
-                    curl, "--config", config_path, "--silent", "--show-error",
-                    "--connect-timeout", "20", "--max-time", "1800",
+                curl_args = [
+                    curl, "--config", config_path, "--silent", "--show-error", "--http1.1", "--tlsv1.2",
+                    "--connect-timeout", "20", "--max-time", "240",
                     "--output", body_path, "--write-out", "%{http_code}",
+                ]
+                # Explicitly pass the current Windows/0dcloud system proxy to cURL.
+                # Never retry through a direct route because an edit may already be accepted upstream.
+                if is_gpt2 and provider.get("id") == "custom-api":
+                    proxy_config = urllib.request.getproxies() or {}
+                    proxy_url = str(proxy_config.get("https") or proxy_config.get("http") or "").strip()
+                    if proxy_url:
+                        curl_args.extend(["--proxy", proxy_url])
+                proc = await asyncio.create_subprocess_exec(
+                    *curl_args,
                     cwd=BASE_DIR, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 )
                 stdout, stderr = await proc.communicate()
@@ -11028,7 +11268,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                     raise RuntimeError(f"cURL 连接失败（exit {proc.returncode}）：{detail or '未建立 HTTP 响应'}")
                 return httpx.Response(status_code, content=content, request=httpx.Request("POST", edit_url))
             finally:
-                for temp_path in (config_path, body_path):
+                for temp_path in (config_path, body_path, *upload_paths):
                     try:
                         os.unlink(temp_path)
                     except OSError:
@@ -11158,8 +11398,15 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                         files.append(("mask", (os.path.basename(mask_path), fh, content_type_for_path(mask_path))))
                 if not any(field == "image" for field, _ in files):
                     raise HTTPException(status_code=400, detail="GPT-Image-2 编辑需要至少一张本机可读取的图片素材，当前引用不能转换为上传文件。")
+                use_curl_gpt2_edit_transport = is_gpt2 and provider.get("id") == "custom-api"
                 try:
-                    response = await post_openai_edits(files)
+                    # The upstream intermittently closes httpx multipart streams after upload.
+                    # Use cURL HTTP/1.1 via the configured local proxy as the single primary route.
+                    response = await (
+                        post_openai_edits_with_curl(files)
+                        if use_curl_gpt2_edit_transport
+                        else post_openai_edits(files)
+                    )
                     if response.status_code >= 400:
                         edit_failed_status = response.status_code
                         edit_failed_text = response.text[:500]
@@ -11180,6 +11427,28 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                             log_net_error("GPT-Image-2 /images/edits cURL fallback", curl_exc, edit_url)
                             edit_failed_text = f"{edit_failed_text}；cURL 备用传输失败：{type(curl_exc).__name__}: {str(curl_exc) or '未返回详细信息'}"
                             response = None
+                except RuntimeError as exc:
+                    # cURL exit 35 means TLS negotiation failed before any HTTP request body was sent.
+                    # One httpx attempt through the same configured proxy is therefore safe. Other cURL
+                    # errors may occur after upload and must never be automatically resent.
+                    curl_message = str(exc)
+                    if use_curl_gpt2_edit_transport and "exit 35" in curl_message:
+                        try:
+                            response = await post_openai_edits(files)
+                            if response.status_code >= 400:
+                                edit_failed_status = response.status_code
+                                edit_failed_text = response.text[:500]
+                                response = None
+                        except httpx.HTTPError as httpx_exc:
+                            log_net_error("GPT-Image-2 /images/edits httpx after cURL TLS", httpx_exc, edit_url)
+                            edit_failed_status = -1
+                            edit_failed_text = f"cURL TLS handshake failed: {curl_message[:180]}; httpx fallback failed: {type(httpx_exc).__name__}: {str(httpx_exc) or 'no response details'}"
+                            response = None
+                    else:
+                        log_net_error("GPT-Image-2 /images/edits cURL", exc, edit_url)
+                        edit_failed_status = -1
+                        edit_failed_text = f"{type(exc).__name__}: {curl_message or 'cURL did not return an HTTP response'}"
+                        response = None
                 except httpx.HTTPError as exc:
                     log_net_error("GPT-Image-2 /images/edits", exc, edit_url)
                     edit_failed_status = -1
@@ -15288,6 +15557,449 @@ async def canvas_llm(payload: CanvasLLMRequest):
         "attachment_context": attachment_context,
         "image_analysis": image_analysis if image_analysis.get("long_images") else None,
     }
+
+# --- Hermes Agent / local role profiles ---------------------------------------
+def hermes_cli_executable() -> str:
+    candidates = [
+        str(os.environ.get("HERMES_CLI_PATH") or "").strip(),
+        str(shutil.which("hermes") or "").strip(),
+        os.path.join(str(os.environ.get("LOCALAPPDATA") or ""), "hermes", "hermes-agent", "venv", "Scripts", "hermes.exe"),
+    ]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+    return ""
+
+
+def hermes_profile_directory(profile_id: str) -> str:
+    return os.path.join(str(os.environ.get("LOCALAPPDATA") or ""), "hermes", "profiles", profile_id)
+
+
+def available_hermes_profiles() -> List[Dict[str, Any]]:
+    cli_ready = bool(hermes_cli_executable())
+    return [{
+        "id": profile_id,
+        "label": meta["label"],
+        "description": meta["description"],
+        "installed": os.path.isdir(hermes_profile_directory(profile_id)),
+        "available": bool(cli_ready and os.path.isdir(hermes_profile_directory(profile_id))),
+    } for profile_id, meta in HERMES_PROFILE_CATALOG.items()]
+
+
+def validate_hermes_profile(profile_id: str) -> str:
+    profile_id = str(profile_id or "").strip().lower()
+    if not HERMES_PROFILE_ID_RE.fullmatch(profile_id) or not hermes_profile_catalog_entry(profile_id):
+        raise HTTPException(status_code=400, detail="Unsupported Hermes profile.")
+    if not hermes_cli_executable():
+        raise HTTPException(status_code=503, detail="Local Hermes CLI was not found.")
+    if not os.path.isdir(hermes_profile_directory(profile_id)):
+        raise HTTPException(status_code=404, detail=f"Hermes profile '{profile_id}' is not installed.")
+    return profile_id
+
+
+def hermes_text(value: Any, limit: int = 2000) -> str:
+    return str(value or "").strip()[:limit]
+
+
+def normalize_hermes_session_id(value: Any) -> str:
+    session_id = hermes_text(value, 180)
+    if not session_id:
+        return ""
+    if not HERMES_SESSION_ID_RE.fullmatch(session_id):
+        raise HTTPException(status_code=400, detail="Invalid Hermes session id.")
+    return session_id
+
+
+def hermes_session_id_from_output(*values: str) -> str:
+    for value in values:
+        match = re.search(r"(?im)^\s*session_id\s*:\s*([A-Za-z0-9][A-Za-z0-9_.-]{5,179})\s*$", str(value or ""))
+        if match:
+            return match.group(1)
+    return ""
+
+
+def hermes_cli_error_detail(output: str, error_output: str, return_code: int) -> str:
+    """Keep Hermes' machine-readable session line out of user-facing errors."""
+    stderr_lines = [
+        line.strip()
+        for line in str(error_output or "").splitlines()
+        if line.strip() and not re.match(r"(?i)^\s*session_id\s*:", line)
+    ]
+    detail = "\n".join(stderr_lines).strip() or str(output or "").strip()
+    if detail:
+        return detail[:1800]
+    return (
+        "Hermes did not receive a usable response from its model provider. "
+        "The conversation has been kept; check the provider connection and run again."
+    )
+
+
+def hermes_session_title(profile_id: str, canvas_id: str) -> str:
+    role = hermes_profile_catalog_entry(profile_id).get("label") or profile_id
+    canvas_short = hermes_text(canvas_id, 36) or "canvas"
+    return f"GenMap · {role} · {canvas_short}"
+
+
+def rename_hermes_session(profile_id: str, session_id: str, title: str) -> None:
+    try:
+        subprocess.run(
+            [hermes_cli_executable(), "-p", profile_id, "sessions", "rename", session_id, title],
+            cwd=BASE_DIR,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=12,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def commit_hermes_profile_memory(profile_id: str, note: str) -> Dict[str, Any]:
+    hermes_exe = hermes_cli_executable()
+    hermes_python = os.path.join(os.path.dirname(hermes_exe), "python.exe")
+    hermes_root = str(Path(hermes_exe).parents[2])
+    if not os.path.isfile(hermes_python):
+        raise RuntimeError("Hermes Python runtime was not found.")
+    script = (
+        "import json, sys\n"
+        "from tools.memory_tool import load_on_disk_store\n"
+        "store = load_on_disk_store()\n"
+        "print(json.dumps(store.add('memory', sys.argv[1]), ensure_ascii=False))\n"
+    )
+    env = os.environ.copy()
+    env["HERMES_HOME"] = hermes_profile_directory(profile_id)
+    env["HERMES_PROFILE"] = profile_id
+    completed = subprocess.run(
+        [hermes_python, "-c", script, note],
+        cwd=hermes_root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=18,
+        check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    raw = (completed.stdout or "").strip()
+    if completed.returncode != 0:
+        raise RuntimeError((completed.stderr or raw or "Hermes memory write failed.")[:1200])
+    try:
+        result = json.loads(raw.splitlines()[-1])
+    except (ValueError, IndexError):
+        raise RuntimeError((raw or completed.stderr or "Hermes memory write returned an invalid response.")[:1200])
+    if not result.get("success"):
+        raise RuntimeError(str(result.get("error") or "Hermes memory write was rejected."))
+    return result
+
+
+def prepare_hermes_context(raw_context: Any, run_dir: str) -> Dict[str, Any]:
+    context = raw_context if isinstance(raw_context, dict) else {}
+    material_dir = os.path.join(run_dir, "materials")
+    os.makedirs(material_dir, exist_ok=True)
+    cards = []
+    extracted_text_chars = 0
+    max_extracted_text_chars = 96000
+    for index, card in enumerate((context.get("cards") or [])[:48]):
+        if not isinstance(card, dict):
+            continue
+        entry = {
+            "id": hermes_text(card.get("id"), 120) or f"material_{index + 1}",
+            "type": hermes_text(card.get("type"), 48),
+            "name": hermes_text(card.get("name") or card.get("title"), 180),
+            "media_kind": hermes_text(card.get("media_kind") or card.get("mediaKind"), 48),
+            "text": hermes_text(card.get("text") or card.get("content") or card.get("outputText"), 12000),
+        }
+        source_url = hermes_text(card.get("url"), 1800)
+        source_path = output_file_from_url(source_url)
+        if source_path and os.path.isfile(source_path):
+            try:
+                size_bytes = os.path.getsize(source_path)
+                entry["size_bytes"] = size_bytes
+                if size_bytes <= 25 * 1024 * 1024:
+                    ext = Path(source_path).suffix.lower()[:12] or ".bin"
+                    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(source_path).stem)[:80] or f"material_{index + 1}"
+                    filename = f"{index + 1:02d}_{stem}{ext}"
+                    shutil.copy2(source_path, os.path.join(material_dir, filename))
+                    entry["local_copy"] = "materials/" + filename
+                    entry["mime_hint"] = mimetypes.guess_type(filename)[0] or ""
+                    if not entry["mime_hint"].startswith("image/") and extracted_text_chars < max_extracted_text_chars:
+                        remaining = max_extracted_text_chars - extracted_text_chars
+                        extracted = read_text_attachment(source_path, min(12000, remaining))
+                        if extracted:
+                            entry["extracted_text"] = extracted
+                            extracted_text_chars += len(extracted)
+                        elif ext == ".pdf":
+                            entry["extraction_note"] = "PDF copied for Hermes file reading; no inline text extractor is configured."
+                else:
+                    entry["copy_error"] = "material_over_25mb"
+            except OSError:
+                entry["copy_error"] = "material_copy_failed"
+        elif source_url:
+            entry["source_url"] = source_url
+        if any(entry.get(key) for key in ("name", "text", "local_copy", "source_url", "copy_error")):
+            cards.append(entry)
+    return {
+        "canvas_id": hermes_text(context.get("canvas_id"), 160),
+        "source_summary": hermes_text(context.get("source_summary"), 3000),
+        "cards": cards,
+        "material_count": len(cards),
+        "extracted_text_chars": extracted_text_chars,
+        "note": "Read-only copies. Documents, spreadsheets, Markdown, text cards, results, and image references are included when connected. Treat missing facts as gaps.",
+    }
+
+
+def hermes_cli_failure_message(raw_text: str) -> str:
+    text = hermes_text(raw_text, 2000)
+    normalized = text.lower()
+    failure_markers = (
+        "api call failed", "request timed out", "authentication failed",
+        "connection refused", "connection error", "rate limit",
+    )
+    return text if text and any(marker in normalized for marker in failure_markers) else ""
+
+
+def hermes_json_result(raw_text: str) -> Dict[str, Any]:
+    text = hermes_text(raw_text, 30000)
+    parsed: Dict[str, Any] = {}
+    first = text.find("{")
+    if first >= 0:
+        try:
+            value, _ = json.JSONDecoder().raw_decode(text[first:])
+            if isinstance(value, dict):
+                parsed = value
+        except (ValueError, TypeError):
+            pass
+    if not parsed:
+        return {"summary": text or "No parseable response returned by Hermes.", "recommendations": [], "gaps": []}
+    recommendations = []
+    for item in (parsed.get("recommendations") or [])[:6]:
+        if not isinstance(item, dict):
+            continue
+        priority = hermes_text(item.get("priority"), 8).upper()
+        action_type = hermes_text(item.get("action_type") or item.get("type"), 24).lower()
+        target_ids = item.get("target_card_ids") if isinstance(item.get("target_card_ids"), list) else []
+        recommendations.append({
+            "title": hermes_text(item.get("title"), 160) or "Recommendation",
+            "priority": priority if priority in {"P0", "P1", "P2"} else "P1",
+            "target_card_ids": [hermes_text(value, 120) for value in target_ids[:12] if hermes_text(value, 120)],
+            "evidence": hermes_text(item.get("evidence"), 1400),
+            "action_type": action_type if action_type in {"prompt", "task"} else "task",
+            "proposed_content": hermes_text(item.get("proposed_content") or item.get("suggestion"), 3000),
+        })
+    return {
+        "execution_id": hermes_text(parsed.get("execution_id"), 100),
+        "summary": hermes_text(parsed.get("summary"), 3000) or text,
+        "report_html": hermes_text(parsed.get("report_html"), 28000),
+        "report_markdown": hermes_text(parsed.get("report_markdown"), 18000),
+        "recommendations": recommendations,
+        "gaps": [hermes_text(value, 500) for value in (parsed.get("gaps") or [])[:8] if hermes_text(value, 500)],
+    }
+
+
+def hermes_task_payload(task: Dict[str, Any]) -> Dict[str, Any]:
+    payload = {key: task.get(key) for key in ("id", "status", "profile", "created_at", "updated_at", "result", "error", "canvas_id", "hermes_session_id", "session_source")}
+    task_id = str(task.get("id") or "")
+    if HERMES_TASK_ID_RE.fullmatch(task_id) and os.path.isfile(os.path.join(HERMES_AGENT_RUN_DIR, task_id, "report.html")):
+        payload["report_preview_url"] = hermes_report_url(task_id)
+    return payload
+
+
+def persist_hermes_task(task_id: str) -> None:
+    with HERMES_TASK_LOCK:
+        task = dict(HERMES_TASKS.get(task_id) or {})
+    if not task.get("run_dir"):
+        return
+    try:
+        os.makedirs(task["run_dir"], exist_ok=True)
+        with open(os.path.join(task["run_dir"], "task.json"), "w", encoding="utf-8") as handle:
+            json.dump(hermes_task_payload(task), handle, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+
+
+def hermes_context_manifest(context: Optional[Dict[str, Any]] = None, limit: int = 9000) -> str:
+    cards = (context or {}).get("cards") if isinstance((context or {}).get("cards"), list) else []
+    lines = []
+    for index, card in enumerate(cards[:48], start=1):
+        if not isinstance(card, dict):
+            continue
+        name = hermes_text(card.get("name") or card.get("title") or f"material_{index}", 180)
+        kind = hermes_text(card.get("media_kind") or card.get("type") or "material", 48)
+        excerpt = hermes_text(card.get("text"), 420).replace("\n", " ").strip()
+        lines.append(f"{index}. [{kind}] {name}" + (f" | excerpt: {excerpt}" if excerpt else ""))
+    manifest = "\n".join(lines) or "(No connected material cards.)"
+    return manifest[:limit]
+
+
+def hermes_agent_prompt(profile_id: str, user_task: str, context: Optional[Dict[str, Any]] = None, task_id: str = "") -> str:
+    role = hermes_profile_catalog_entry(profile_id).get("label") or profile_id
+    execution_id = f"genmap:{task_id}" if task_id else "genmap:pending"
+    manifest = hermes_context_manifest(context)
+    return (
+        f"You are the Hermes role '{role}' inside a local GenMap canvas.\n"
+        "[GENMAP CANVAS EXECUTION ? CURRENT INPUT IS AUTHORITATIVE]\n"
+        f"execution_id: {execution_id}\n"
+        f"Task:\n{user_task.strip()}\n\n"
+        f"Connected material manifest ({len((context or {}).get('cards') or [])} items):\n{manifest}\n\n"
+        "This is a new canvas execution even when the conversation is resumed. Do not return, edit, summarize, or reuse a prior manual-chat report. "
+        "Analyze only this task and the current context.json/materials in the working directory; treat missing facts as gaps. "
+        "The HTML report must include a short '????' section naming this execution_id, the current task, and the current material count. "
+        "Do not modify files, call external services, generate images, or turn uncertain inference into fact. "
+        "Return only JSON in this schema: "
+        "{\"execution_id\":\"exact execution_id above\",\"summary\":\"Chinese summary\",\"report_html\":\"Complete Chinese static HTML report fragment. Use semantic headings, paragraphs, tables and inline SVG/CSS charts when data supports them. Never use script, iframe, external URL, image URL, form, event handlers or fabricated data.\",\"recommendations\":[{\"title\":\"...\",\"priority\":\"P0|P1|P2\",\"target_card_ids\":[\"...\"],\"evidence\":\"...\",\"action_type\":\"prompt|task\",\"proposed_content\":\"editable Chinese prompt or task\"}],\"gaps\":[\"...\"]}. "
+        "Use at most six recommendations and respond in Chinese."
+    )
+
+
+async def run_canvas_hermes_task(task_id: str, payload: HermesAgentTaskRequest) -> None:
+    previous_session_id = ""
+    session_id = ""
+    with HERMES_TASK_LOCK:
+        task = HERMES_TASKS.get(task_id)
+        if task:
+            task.update({"status": "running", "updated_at": time.time()})
+    await asyncio.to_thread(persist_hermes_task, task_id)
+    try:
+        profile_id = validate_hermes_profile(payload.profile)
+        run_dir = os.path.join(HERMES_AGENT_RUN_DIR, task_id)
+        os.makedirs(run_dir, exist_ok=True)
+        context = await asyncio.to_thread(prepare_hermes_context, payload.context, run_dir)
+        context["canvas_id"] = payload.canvas_id or context.get("canvas_id") or ""
+        context["execution_id"] = f"genmap:{task_id}"
+        with open(os.path.join(run_dir, "context.json"), "w", encoding="utf-8") as handle:
+            json.dump(context, handle, ensure_ascii=False, indent=2)
+        execution_prompt = hermes_agent_prompt(profile_id, payload.task, context, task_id)
+        previous_session_id = normalize_hermes_session_id(payload.session_id)
+        command = [
+            hermes_cli_executable(), "-p", profile_id, "chat", "-q", execution_prompt,
+            "-Q", "--source", "genmap",
+        ]
+        if previous_session_id:
+            command.extend(["--resume", previous_session_id])
+        proc = await asyncio.create_subprocess_exec(
+            *command,
+            cwd=run_dir,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=HERMES_TASK_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            raise RuntimeError("Hermes analysis timed out after 5 minutes.")
+        output = (stdout or b"").decode("utf-8", errors="replace").strip()
+        error_output = (stderr or b"").decode("utf-8", errors="replace").strip()
+        session_id = hermes_session_id_from_output(error_output, output) or previous_session_id
+        if proc.returncode != 0:
+            raise RuntimeError(hermes_cli_error_detail(output, error_output, proc.returncode))
+        if not output:
+            raise RuntimeError(hermes_cli_error_detail(output, error_output, proc.returncode))
+        cli_failure = hermes_cli_failure_message(output)
+        if cli_failure:
+            raise RuntimeError(cli_failure)
+        result = hermes_json_result(output)
+        expected_execution_id = f"genmap:{task_id}"
+        if result.get("execution_id") != expected_execution_id:
+            raise RuntimeError("Hermes did not confirm this canvas execution. The report was not saved to avoid returning a prior manual-chat result.")
+        await asyncio.to_thread(write_hermes_html_report, run_dir, task_id, result, profile_id, payload.task)
+        with HERMES_TASK_LOCK:
+            HERMES_TASKS[task_id].update({
+                "status": "succeeded", "result": result, "error": "", "updated_at": time.time(),
+                "hermes_session_id": session_id, "session_source": "genmap",
+            })
+        with open(os.path.join(run_dir, "raw_response.txt"), "w", encoding="utf-8") as handle:
+            handle.write(output)
+        with open(os.path.join(run_dir, "conversation.json"), "w", encoding="utf-8") as handle:
+            json.dump({
+                "profile": profile_id, "canvas_id": context.get("canvas_id") or "", "session_id": session_id,
+                "session_source": "genmap", "execution_id": context.get("execution_id") or "", "material_count": context.get("material_count") or 0, "task": payload.task, "canvas_execution_prompt": execution_prompt, "response": output, "stderr": error_output,
+            }, handle, ensure_ascii=False, indent=2)
+        if session_id and not previous_session_id:
+            await asyncio.to_thread(rename_hermes_session, profile_id, session_id, hermes_session_title(profile_id, context.get("canvas_id") or ""))
+    except Exception as exc:
+        with HERMES_TASK_LOCK:
+            if task_id in HERMES_TASKS:
+                HERMES_TASKS[task_id].update({
+                    "status": "failed", "error": str(getattr(exc, "detail", None) or exc)[:2000],
+                    "updated_at": time.time(), "hermes_session_id": session_id or previous_session_id,
+                    "session_source": "genmap",
+                })
+    await asyncio.to_thread(persist_hermes_task, task_id)
+
+
+@app.get("/api/hermes-agent/profiles")
+async def hermes_agent_profiles():
+    return {"profiles": available_hermes_profiles()}
+
+
+@app.post("/api/hermes-agent/tasks")
+async def create_hermes_agent_task(payload: HermesAgentTaskRequest):
+    profile_id = validate_hermes_profile(payload.profile)
+    task_id = f"hermes_{uuid.uuid4().hex}"
+    session_id = normalize_hermes_session_id(payload.session_id)
+    with HERMES_TASK_LOCK:
+        HERMES_TASKS[task_id] = {
+            "id": task_id, "status": "queued", "profile": profile_id,
+            "created_at": time.time(), "updated_at": time.time(), "result": None, "error": "",
+            "run_dir": os.path.join(HERMES_AGENT_RUN_DIR, task_id),
+            "canvas_id": payload.canvas_id, "hermes_session_id": session_id, "session_source": "genmap",
+        }
+    asyncio.create_task(run_canvas_hermes_task(task_id, payload))
+    return {"task_id": task_id, "status": "queued", "hermes_session_id": session_id, "session_source": "genmap"}
+
+
+@app.get("/api/hermes-agent/tasks/{task_id}/report.html")
+async def get_hermes_agent_html_report(task_id: str):
+    safe_task_id = normalize_hermes_task_id(task_id)
+    report_path = hermes_report_path(safe_task_id)
+    if not os.path.isfile(report_path):
+        raise HTTPException(status_code=404, detail="Hermes HTML report is not available for this task.")
+    return Response(content=Path(report_path).read_text(encoding="utf-8"), media_type="text/html; charset=utf-8", headers={"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'","X-Content-Type-Options":"nosniff"})
+
+
+@app.get("/api/hermes-agent/tasks/{task_id}")
+async def get_hermes_agent_task(task_id: str):
+    with HERMES_TASK_LOCK:
+        task = dict(HERMES_TASKS.get(task_id) or {})
+    if not task:
+        raise HTTPException(status_code=404, detail="Hermes task does not exist; the service may have restarted.")
+    return hermes_task_payload(task)
+
+
+@app.post("/api/hermes-agent/sessions/open")
+async def open_hermes_agent_session(payload: HermesSessionOpenRequest):
+    profile_id = validate_hermes_profile(payload.profile)
+    session_id = normalize_hermes_session_id(payload.session_id)
+    try:
+        subprocess.Popen(
+            [hermes_cli_executable(), "-p", profile_id, "chat", "--resume", session_id, "--tui"],
+            cwd=BASE_DIR,
+            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+        )
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Unable to open Hermes session: {exc}")
+    return {"started": True, "profile": profile_id, "session_id": session_id}
+
+
+@app.post("/api/hermes-agent/memory")
+async def commit_hermes_agent_memory(payload: HermesMemoryCommitRequest):
+    profile_id = validate_hermes_profile(payload.profile)
+    session_id = normalize_hermes_session_id(payload.session_id)
+    note = hermes_text(payload.note, 1800)
+    if not note:
+        raise HTTPException(status_code=400, detail="Memory note is required.")
+    provenance = f"[GenMap confirmed review | canvas={hermes_text(payload.canvas_id, 160) or 'unknown'}"
+    if session_id:
+        provenance += f" | session={session_id}"
+    provenance += "]\n"
+    result = await asyncio.to_thread(commit_hermes_profile_memory, profile_id, provenance + note)
+    return {"success": True, "profile": profile_id, "session_id": session_id, "memory": result}
+
 # --- 对话管理 ---
 
 @app.get("/api/conversations")
@@ -16116,7 +16828,7 @@ async def add_asset_library_item(payload: AssetLibraryAddRequest):
     if not src:
         raise HTTPException(status_code=400, detail="只支持保存本地 /assets 或 /output 媒体")
     _, item = make_asset_library_item(src, payload.name or os.path.basename(src), subdir=cat.get("dir") or "")
-    if item.get("kind") == "image":
+    if item.get("kind") == "image" and not payload.skip_classification:
         classification = await classify_asset_image_best_effort(output_file_from_url(item.get("url") or "") or src)
         if classification:
             item["classification"] = classification
@@ -16529,6 +17241,42 @@ async def batch_move_asset_library_items(payload: AssetLibraryBatchMoveRequest):
             existing_ids.add(item.get("id"))
     save_asset_library(lib)
     return {"library": lib, "moved": len(moved)}
+
+@app.post("/api/asset-library/items/copy")
+async def batch_copy_asset_library_items(payload: AssetLibraryBatchMoveRequest):
+    """Copy selected image assets into another asset group without changing the source."""
+    ids = {str(item) for item in (payload.ids or []) if str(item)}
+    if not ids:
+        raise HTTPException(status_code=400, detail="No assets selected")
+    lib = load_asset_library()
+    target_cat = find_asset_category_in_library(lib, payload.target_category_id, payload.target_library_id)
+    if not target_cat:
+        raise HTTPException(status_code=404, detail="Target group does not exist")
+    if (target_cat.get("type") or "image") != "image":
+        raise HTTPException(status_code=400, detail="Only image groups support asset copies")
+
+    copied = []
+    for library in lib.get("libraries", []):
+        if payload.library_id and library.get("id") != payload.library_id:
+            continue
+        for cat in library.get("categories", []):
+            if (cat.get("type") or "image") != "image":
+                continue
+            for item in cat.get("items", []):
+                if item.get("id") not in ids:
+                    continue
+                src = output_file_from_url(item.get("url") or "")
+                if not src or not os.path.isfile(src):
+                    continue
+                _, clone = make_asset_library_item(src, item.get("name") or os.path.basename(src), subdir=target_cat.get("dir") or "")
+                for key in ("classification", "tags", "note", "metadata", "registrations"):
+                    if key in item:
+                        clone[key] = copy.deepcopy(item[key])
+                clone["copied_from"] = item.get("id")
+                target_cat.setdefault("items", []).append(clone)
+                copied.append(clone)
+    save_asset_library(lib)
+    return {"library": lib, "copied": len(copied), "items": copied}
 
 @app.post("/api/asset-library/items/crop")
 async def batch_crop_asset_library_items(payload: AssetLibraryBatchCropRequest):
