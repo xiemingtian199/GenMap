@@ -1,4 +1,4 @@
-# Credentials — configure them locally through the API settings screen.
+# Credentials: configure them locally through the API settings screen.
 API/.env
 API/*.env
 !API/.env.example
@@ -6,6 +6,7 @@ API/*.env
 .env.*
 !.env.example
 !hermes-profiles/**/.env.template
+!hermes-agent/.env.example
 
 # Local workspaces, uploads, generated media, and browser/session state.
 assets/input/
@@ -26,6 +27,11 @@ data/storage_settings.json
 data/*.stdout.log
 data/*.stderr.log
 data/hermes_agent_runs/
+
+# Hermes Agent creates its runtime and its private state locally after install.
+hermes-agent/.venv/
+hermes-agent/.uv-cache/
+.hermes-uv-cache/
 
 # Legacy machine-specific environments. runtime-portable/ is the committed runtime.
 runtime/

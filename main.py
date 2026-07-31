@@ -673,6 +673,13 @@ LLM_MESSAGE_MAX_LENGTH = int(os.getenv("LLM_MESSAGE_MAX_LENGTH", "20000"))
 CHAT_ATTACHMENT_MAX = int(os.getenv("CHAT_ATTACHMENT_MAX", "20"))
 ONLINE_IMAGE_REFERENCE_MAX = int(os.getenv("ONLINE_IMAGE_REFERENCE_MAX", "20"))
 
+# /images/edits is a large multipart upload. The configured upstream often
+# closes concurrent GPT-Image-2 edit uploads before it returns an HTTP status,
+# so keep those edits serial while allowing text-to-image work to run independently.
+GPT_IMAGE_EDIT_MAX_CONCURRENCY = max(1, int(os.getenv("GPT_IMAGE_EDIT_MAX_CONCURRENCY", "1") or "1"))
+GPT_IMAGE_EDIT_SEMAPHORE = asyncio.Semaphore(GPT_IMAGE_EDIT_MAX_CONCURRENCY)
+ANNOTATION_EDIT_EXTRA_REFERENCE_MAX = max(0, int(os.getenv("ANNOTATION_EDIT_EXTRA_REFERENCE_MAX", "2") or "2"))
+
 FIELD_LABELS = {
     "prompt": "提示词",
     "message": "文本",
@@ -11179,6 +11186,14 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
     refs = [ref for ref in (reference_images or []) if ref.get("url")]
     mask_refs = [ref for ref in refs if str(ref.get("role") or "").strip().lower() == "mask" or str(ref.get("name") or "").lower().endswith("_mask.png")]
     image_refs = [ref for ref in refs if ref not in mask_refs]
+    # The rendered annotation guide duplicates the full source image. Keep it
+    # on the canvas for audit, but do not upload it to GPT-Image-2 again when
+    # a real mask is available; the source, transparent mask and prompt are sufficient.
+    if is_gpt2 and mask_refs:
+        source_refs = [ref for ref in image_refs if str(ref.get("role") or "").strip().lower() == "source"]
+        selected_source_refs = source_refs[:1] or image_refs[:1]
+        extra_refs = [ref for ref in image_refs if ref not in selected_source_refs and str(ref.get("role") or "").strip().lower() not in {"annotation_guide", "guide"}]
+        image_refs = [*selected_source_refs, *extra_refs[:ANNOTATION_EDIT_EXTRA_REFERENCE_MAX]]
     image_request_mode = effective_image_request_mode(provider, model)
     # GPT-Image-2 reference edits use a dedicated cURL HTTP/1.1 transport; other httpx calls keep the longer read timeout.
     request_timeout = httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=20.0) if (is_gpt2 or is_apimart or image_request_mode in {"openai-json", "openai-video-proxy", "openai-responses"}) else AI_REQUEST_TIMEOUT
@@ -11200,6 +11215,15 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 data=data,
                 files=edit_files if edit_files is not None else {},
             )
+
+        async def submit_openai_edit(submitter, edit_files=None):
+            # A masked edit uploads the source and a full-size PNG mask. Serialize
+            # the custom GPT-Image-2 route so local proxy/upstream connections do
+            # not compete while streaming multipart request bodies.
+            if is_gpt2 and provider.get("id") == "custom-api":
+                async with GPT_IMAGE_EDIT_SEMAPHORE:
+                    return await submitter(edit_files)
+            return await submitter(edit_files)
 
         async def post_openai_edits_with_curl(edit_files=None):
             """仅在 httpx 连接阶段失败后使用的单次备用传输。"""
@@ -11403,9 +11427,10 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                     # The upstream intermittently closes httpx multipart streams after upload.
                     # Use cURL HTTP/1.1 via the configured local proxy as the single primary route.
                     response = await (
-                        post_openai_edits_with_curl(files)
-                        if use_curl_gpt2_edit_transport
-                        else post_openai_edits(files)
+                        submit_openai_edit(
+                            post_openai_edits_with_curl if use_curl_gpt2_edit_transport else post_openai_edits,
+                            files,
+                        )
                     )
                     if response.status_code >= 400:
                         edit_failed_status = response.status_code
@@ -11418,7 +11443,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                     edit_failed_text = f"{type(exc).__name__}: {str(exc) or '连接或 TLS 握手阶段未返回详细信息'}"
                     if is_gpt2:
                         try:
-                            response = await post_openai_edits_with_curl(files)
+                            response = await submit_openai_edit(post_openai_edits_with_curl, files)
                             if response.status_code >= 400:
                                 edit_failed_status = response.status_code
                                 edit_failed_text = response.text[:500]
@@ -11434,7 +11459,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                     curl_message = str(exc)
                     if use_curl_gpt2_edit_transport and "exit 35" in curl_message:
                         try:
-                            response = await post_openai_edits(files)
+                            response = await submit_openai_edit(post_openai_edits, files)
                             if response.status_code >= 400:
                                 edit_failed_status = response.status_code
                                 edit_failed_text = response.text[:500]
@@ -15751,6 +15776,46 @@ def prepare_hermes_context(raw_context: Any, run_dir: str) -> Dict[str, Any]:
     }
 
 
+HERMES_NATIVE_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
+
+
+def hermes_native_image_paths(context: Optional[Dict[str, Any]], run_dir: str, limit: int = 8) -> List[str]:
+    """Return safely copied image files that Hermes can receive as native attachments."""
+    try:
+        root = Path(run_dir).resolve()
+        material_root = (root / "materials").resolve()
+    except OSError:
+        return []
+    found: List[str] = []
+    seen = set()
+    cards = (context or {}).get("cards") if isinstance(context, dict) else []
+    for card in cards if isinstance(cards, list) else []:
+        if not isinstance(card, dict):
+            continue
+        relative = hermes_text(card.get("local_copy"), 320)
+        if not relative:
+            continue
+        candidate = Path(relative)
+        if candidate.is_absolute():
+            continue
+        try:
+            path = (root / candidate).resolve()
+        except OSError:
+            continue
+        if material_root != path.parent and material_root not in path.parents:
+            continue
+        mime_hint = hermes_text(card.get("mime_hint"), 80).lower()
+        if not (mime_hint.startswith("image/") or path.suffix.lower() in HERMES_NATIVE_IMAGE_EXTENSIONS):
+            continue
+        if not path.is_file() or str(path) in seen:
+            continue
+        seen.add(str(path))
+        found.append(str(path))
+        if len(found) >= max(0, limit):
+            break
+    return found
+
+
 def hermes_cli_failure_message(raw_text: str) -> str:
     text = hermes_text(raw_text, 2000)
     normalized = text.lower()
@@ -15838,21 +15903,27 @@ def hermes_agent_prompt(profile_id: str, user_task: str, context: Optional[Dict[
     role = hermes_profile_catalog_entry(profile_id).get("label") or profile_id
     execution_id = f"genmap:{task_id}" if task_id else "genmap:pending"
     manifest = hermes_context_manifest(context)
+    attached_image = hermes_text((context or {}).get("native_image_attachment"), 320)
+    image_instruction = (
+        f"A source image is attached natively to this turn ({attached_image}). Inspect its pixels directly before making visual claims. "
+        if attached_image else
+        "No source image was attached natively; treat visual facts as unavailable unless present in text. "
+    )
     return (
         f"You are the Hermes role '{role}' inside a local GenMap canvas.\n"
-        "[GENMAP CANVAS EXECUTION ? CURRENT INPUT IS AUTHORITATIVE]\n"
+        "[GENMAP CANVAS EXECUTION - CURRENT INPUT IS AUTHORITATIVE]\n"
         f"execution_id: {execution_id}\n"
         f"Task:\n{user_task.strip()}\n\n"
         f"Connected material manifest ({len((context or {}).get('cards') or [])} items):\n{manifest}\n\n"
         "This is a new canvas execution even when the conversation is resumed. Do not return, edit, summarize, or reuse a prior manual-chat report. "
         "Analyze only this task and the current context.json/materials in the working directory; treat missing facts as gaps. "
-        "The HTML report must include a short '????' section naming this execution_id, the current task, and the current material count. "
-        "Do not modify files, call external services, generate images, or turn uncertain inference into fact. "
-        "Return only JSON in this schema: "
-        "{\"execution_id\":\"exact execution_id above\",\"summary\":\"Chinese summary\",\"report_html\":\"Complete Chinese static HTML report fragment. Use semantic headings, paragraphs, tables and inline SVG/CSS charts when data supports them. Never use script, iframe, external URL, image URL, form, event handlers or fabricated data.\",\"recommendations\":[{\"title\":\"...\",\"priority\":\"P0|P1|P2\",\"target_card_ids\":[\"...\"],\"evidence\":\"...\",\"action_type\":\"prompt|task\",\"proposed_content\":\"editable Chinese prompt or task\"}],\"gaps\":[\"...\"]}. "
-        "Use at most six recommendations and respond in Chinese."
+        + image_instruction
+        + "The HTML report must include a short 'Execution metadata' section naming this execution_id, the current task, and the current material count. "
+        + "Do not modify files, call external services, generate images, or turn uncertain inference into fact. "
+        + "Return only JSON in this schema: "
+        + "{\"execution_id\":\"exact execution_id above\",\"summary\":\"Chinese summary\",\"report_html\":\"Complete Chinese static HTML report fragment. Use semantic headings, paragraphs, tables and inline SVG/CSS charts when data supports them. Never use script, iframe, external URL, image URL, form, event handlers or fabricated data.\",\"recommendations\":[{\"title\":\"...\",\"priority\":\"P0|P1|P2\",\"target_card_ids\":[\"...\"],\"evidence\":\"...\",\"action_type\":\"prompt|task\",\"proposed_content\":\"editable Chinese prompt or task\"}],\"gaps\":[\"...\"]}. "
+        + "Use at most six recommendations and respond in Chinese."
     )
-
 
 async def run_canvas_hermes_task(task_id: str, payload: HermesAgentTaskRequest) -> None:
     previous_session_id = ""
@@ -15869,6 +15940,10 @@ async def run_canvas_hermes_task(task_id: str, payload: HermesAgentTaskRequest) 
         context = await asyncio.to_thread(prepare_hermes_context, payload.context, run_dir)
         context["canvas_id"] = payload.canvas_id or context.get("canvas_id") or ""
         context["execution_id"] = f"genmap:{task_id}"
+        native_image_paths = hermes_native_image_paths(context, run_dir)
+        context["native_image_count"] = len(native_image_paths)
+        if native_image_paths:
+            context["native_image_attachment"] = Path(native_image_paths[0]).resolve().relative_to(Path(run_dir).resolve()).as_posix()
         with open(os.path.join(run_dir, "context.json"), "w", encoding="utf-8") as handle:
             json.dump(context, handle, ensure_ascii=False, indent=2)
         execution_prompt = hermes_agent_prompt(profile_id, payload.task, context, task_id)
@@ -15877,6 +15952,8 @@ async def run_canvas_hermes_task(task_id: str, payload: HermesAgentTaskRequest) 
             hermes_cli_executable(), "-p", profile_id, "chat", "-q", execution_prompt,
             "-Q", "--source", "genmap",
         ]
+        if native_image_paths:
+            command.extend(["--image", native_image_paths[0]])
         if previous_session_id:
             command.extend(["--resume", previous_session_id])
         proc = await asyncio.create_subprocess_exec(

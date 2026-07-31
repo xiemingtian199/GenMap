@@ -1,5 +1,5 @@
 name: visualops
-version: 1.0.0
+version: 1.0.1
 description: "Analyze image and video creative, then prepare reusable visual rules and GPT-Image-2 prompt plans."
 hermes_requires: ">=0.12.0"
 author: "GenMap"

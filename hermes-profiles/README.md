@@ -14,7 +14,7 @@ On a Windows computer where Hermes is installed, run:
 ```
 
 Each profile uses `gpt-5.6-terra` through `custom:hengpura`. Configure the real
-`HENGPURA_API_KEY` locally only.
+`HENGPURA_API_KEY` locally only. Image-bearing canvas calls attach the original local file natively, rather than depending on a text-only OCR fallback.
 
 The installer also removes the eight retired GenMap role profiles:
 `launchassets`, `listingops`, `productdefinition`, `marketresearch`,

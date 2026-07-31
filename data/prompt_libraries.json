@@ -35,6 +35,17 @@
       ],
       "items": [
         {
+          "id": "tpl_0b7fe306dcee",
+          "name": "风格仿图",
+          "category": "custom",
+          "scene": "仿照竞品图片的视觉排版质感，完成图片复制",
+          "positive": "保持图1的文字、素材内容不变，参考图2进行排版、色彩光影进行调整。图片尺寸比例为3:4竖图。",
+          "negative": "不要改变图1中的产品和文字内容",
+          "params": {},
+          "created_at": 1785481416781,
+          "updated_at": 1785482536346
+        },
+        {
           "id": "builtin_md_1",
           "name": "多机位九宫格",
           "category": "character",
@@ -183,5 +194,5 @@
       ]
     }
   ],
-  "updated_at": 1784778779927
+  "updated_at": 1785482536347
 }

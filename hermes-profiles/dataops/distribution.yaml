@@ -1,5 +1,5 @@
 name: dataops
-version: 1.0.0
+version: 1.0.1
 description: "Analyze product, market, competitor and listing data with auditable charts and recommendations."
 hermes_requires: ">=0.12.0"
 author: "GenMap"

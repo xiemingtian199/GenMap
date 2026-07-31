@@ -1,43 +1,52 @@
 [CmdletBinding()]
 param(
-    [string]$HermesCli = ""
+    [string]$HermesCli = "",
+    [switch]$RemoveLegacyProfiles
 )
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
+$localAppData = Join-Path $repoRoot "data\genmap-local-appdata"
+$hermesHome = Join-Path $localAppData "hermes"
+$tempRoot = Join-Path $hermesHome "tmp"
+New-Item -ItemType Directory -Force -Path $localAppData, $hermesHome, $tempRoot | Out-Null
+$env:LOCALAPPDATA = $localAppData
+Remove-Item Env:HERMES_HOME -ErrorAction SilentlyContinue
+$env:TEMP = $tempRoot
+$env:TMP = $tempRoot
 if (-not $HermesCli) {
-    $HermesCli = Join-Path $env:LOCALAPPDATA "hermes\hermes-agent\venv\Scripts\hermes.exe"
+    $HermesCli = Join-Path $repoRoot "hermes-agent\.venv\Scripts\hermes.cmd"
 }
 if (-not (Test-Path -LiteralPath $HermesCli -PathType Leaf)) {
-    throw "Hermes CLI was not found. Install Hermes Agent first, or pass -HermesCli with the hermes.exe path."
+    throw "Hermes CLI was not found. Run Install-GenMap-HermesAgent.ps1 first, or pass -HermesCli with the Hermes command path."
 }
 
-$profilesRoot = Join-Path $env:LOCALAPPDATA "hermes\profiles"
+$profilesRoot = Join-Path $hermesHome "profiles"
+New-Item -ItemType Directory -Force -Path $profilesRoot | Out-Null
 foreach ($profileId in @("dataops", "visualops", "productops")) {
     $source = Join-Path $repoRoot "hermes-profiles\$profileId"
     $target = Join-Path $profilesRoot $profileId
-    $manifest = Join-Path $target "distribution.yaml"
-    if ((Test-Path -LiteralPath $target -PathType Container) -and (Test-Path -LiteralPath $manifest -PathType Leaf)) {
-        & $HermesCli profile update $profileId --yes
-    } else {
-        & $HermesCli profile install $source --name $profileId --alias --yes
+    if (-not (Test-Path -LiteralPath $source -PathType Container)) {
+        throw "Bundled Hermes profile is missing: $source"
     }
-    if ($LASTEXITCODE -ne 0) {
-        throw "Hermes profile $profileId installation or update failed."
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    Get-ChildItem -LiteralPath $source -Force | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $target -Recurse -Force
     }
-}
-
-# Retire the eight former GenMap roles so the local Hermes profile list and the
-# canvas integration stay aligned with the three-role model.
-foreach ($legacyProfileId in @("launchassets", "listingops", "productdefinition", "marketresearch", "datareview", "promotiontest", "growthlead", "pm")) {
-    $legacyTarget = Join-Path $profilesRoot $legacyProfileId
-    if (-not (Test-Path -LiteralPath $legacyTarget -PathType Container)) {
-        continue
-    }
-    & $HermesCli profile delete $legacyProfileId --yes
-    if ($LASTEXITCODE -ne 0) {
-        throw "Hermes legacy profile $legacyProfileId could not be deleted."
+    $template = Join-Path $target ".env.template"
+    $envFile = Join-Path $target ".env"
+    if ((Test-Path -LiteralPath $template -PathType Leaf) -and -not (Test-Path -LiteralPath $envFile -PathType Leaf)) {
+        Copy-Item -LiteralPath $template -Destination $envFile
     }
 }
 
-Write-Host "GenMap Hermes roles are ready. Configure HENGPURA_API_KEY locally before running a role."
+if ($RemoveLegacyProfiles) {
+    foreach ($legacyProfileId in @("launchassets", "listingops", "productdefinition", "marketresearch", "datareview", "promotiontest", "growthlead", "pm")) {
+        $legacyTarget = Join-Path $profilesRoot $legacyProfileId
+        if (Test-Path -LiteralPath $legacyTarget -PathType Container) {
+            Remove-Item -LiteralPath $legacyTarget -Recurse -Force
+        }
+    }
+}
+
+Write-Host "GenMap Hermes roles are ready. Configure your provider API key locally before running a role."

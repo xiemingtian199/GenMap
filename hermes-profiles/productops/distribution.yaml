@@ -1,5 +1,5 @@
 name: productops
-version: 1.0.0
+version: 1.0.1
 description: "Complete product facts, audience needs, selling points, SKU, pricing and listing-readiness information."
 hermes_requires: ">=0.12.0"
 author: "GenMap"

@@ -213,8 +213,9 @@ function select(id, refreshList=true){
     const canvas=document.createElement('canvas'); canvas.width=state.sourceWidth; canvas.height=state.sourceHeight;
     const ctx=canvas.getContext('2d');
     if(maskOnly){
-      ctx.fillStyle='#000'; ctx.fillRect(0,0,canvas.width,canvas.height);
-      ctx.fillStyle='#fff'; state.annotations.forEach(item=>ctx.fillRect(item.x,item.y,item.w,item.h));
+      // Image edit APIs use transparent pixels as the editable area.
+      ctx.fillStyle='rgba(0,0,0,1)'; ctx.fillRect(0,0,canvas.width,canvas.height);
+      state.annotations.forEach(item=>ctx.clearRect(item.x,item.y,item.w,item.h));
       return canvas;
     }
     ctx.drawImage(sourceImage(),0,0,canvas.width,canvas.height);
@@ -233,6 +234,9 @@ function select(id, refreshList=true){
   function effectivePrompt(userPrompt){
     const lines=state.annotations.map((item,index)=>`标注 ${index+1}（区域 x=${Math.round(item.x)}, y=${Math.round(item.y)}, w=${Math.round(item.w)}, h=${Math.round(item.h)}）：${item.text||'按标注意图修改此处'}${item.reference?`；参考图「${item.reference.name}」仅用于此标注。`:''}`);
     return [
+      'Mask semantics: transparent pixels in the supplied PNG mask are the only editable area.',
+      'The annotation guide is retained locally for review only and is not an uploaded reference image. Ignore any wording about a second reference image or a white mask.',
+      'Only the transparent pixels in the PNG mask may be edited. Opaque pixels are locked and must remain unchanged.',
       '这是一次局部图片编辑。第 1 张参考图是原图；第 2 张是带文字标注的说明图；黑白遮罩中的白色区域为允许编辑区域。',
       '严格只修改白色遮罩和标注框内的内容。除标注区域外，必须保持所有像素内容、构图、主体、文字、背景、光线、镜头和画布尺寸不变；不要裁切、重绘、风格化或移动任何未标注区域。',
       lines.join('\n'),
