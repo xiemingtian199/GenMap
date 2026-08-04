@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Infinite Canvas 本地素材导入",
   "description": "扫描当前网页图片，批量导入 Infinite Canvas 本地素材并可调用智能分类。",
-  "version": "1.0.0",
+  "version": "1.1.10",
   "action": {
     "default_popup": "popup.html",
     "default_title": "导入本地素材",

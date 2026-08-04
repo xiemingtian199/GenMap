@@ -50,3 +50,13 @@ assets/uploads/<你填写的文件夹>
 - 图钉按钮会打开 Chrome 侧边栏；扫描时会读取当前浏览器窗口正在激活的网页标签页。
 - 有些网站会限制防盗链，后端下载失败时插件会显示失败数量。
 - 智能分类会调用你选择的平台和模型，请确认 API Key 已在 API 设置中配置。
+
+
+## Gemini Web video handoff (manual confirmation)
+
+The canvas `Gemini Web video task` can connect image cards and a prompt. The first connected image is the default start frame and the second is the default end frame; both can be selected in the card. `Bring into Gemini` opens the signed-in Gemini page and the extension attaches local canvas images and fills the prompt.
+
+- It does not read Gemini cookies, account data, or chat history.
+- It never clicks Gemini Send or Generate. Review the attachments and prompt, then generate manually.
+- Handoff data remains in the local service memory for 15 minutes and can read only images already saved in the local canvas.
+- After updating this extension, use `chrome://extensions/` and click Reload.

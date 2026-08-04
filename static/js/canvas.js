@@ -588,7 +588,7 @@ const CANVAS_TOOL_CARD_MIME = 'application/x-canvas-tool-card';
 let canvasToolbarCardDrag = null;
 let canvasToolbarCardClickSuppressUntil = 0;
 const CANVAS_TOOLBAR_LAYOUT_STORAGE_KEY = 'canvas_toolbar_layout_v1';
-const CANVAS_TOOLBAR_GENERIC_TOOL_IDS = ['image','prompt','loop','llm','hermes-agent','generator','msgen','video','rh','comfy','ltxDirector','output','group'];
+const CANVAS_TOOLBAR_GENERIC_TOOL_IDS = ['image','prompt','loop','llm','hermes-agent','generator','msgen','video','gemini-web-video','rh','comfy','ltxDirector','output','group'];
 const CANVAS_TOOLBAR_OPPORTUNITY_TOOL_IDS = ['opportunity-text'];
 const canvasToolbarToolRegistry = new Map();
 let selected = new Set();
@@ -3922,6 +3922,223 @@ function addVideoBreakdownNode(point){
         running:false
     });
 }
+function addGeminiWebVideoTaskNode(point){
+    const p = point || defaultPoint(180, 0);
+    return addNode({
+        id:uid('gemini-video'),
+        type:'gemini-web-video',
+        x:p.x,
+        y:p.y,
+        w:420,
+        geminiAccount:'A',
+        geminiStatus:'draft',
+        geminiDuration:8,
+        geminiAspectRatio:'9:16',
+        geminiBrief:'突出产品核心卖点与使用场景；只生成一个清晰、稳定的短镜头。',
+        geminiStartRefUrl:'',
+        geminiEndRefUrl:'',
+        geminiHandoffId:'',
+        geminiHandoffToken:'',
+        geminiHandoffStatus:'',
+        geminiHandoffDetail:'',
+        generatedOutputs:[]
+    });
+}
+function geminiWebVideoTaskSources(node){
+    return orderedSources(node, generatorSources(node));
+}
+function geminiWebVideoTaskPayload(node){
+    const sources = geminiWebVideoTaskSources(node);
+    const refs = [];
+    const seen = new Set();
+    sources.flatMap(source => source.refs || []).forEach(ref => {
+        const url = String(ref?.url || '').trim();
+        if(!url || seen.has(url)) return;
+        seen.add(url);
+        refs.push({...ref, url});
+    });
+    const imageRefs = refs.filter(ref => mediaKindForRef(ref) === 'image');
+    const pickImageRef = url => imageRefs.find(ref => ref.url === String(url || '').trim()) || null;
+    const startRef = pickImageRef(node.geminiStartRefUrl) || imageRefs[0] || null;
+    let endRef = pickImageRef(node.geminiEndRefUrl);
+    if(endRef?.url === startRef?.url) endRef = null;
+    if(!endRef) endRef = imageRefs.find(ref => ref.url !== startRef?.url) || null;
+    const roleForReference = ref => {
+        if(ref?.url && ref.url === startRef?.url) return '\u9996\u5e27';
+        if(ref?.url && ref.url === endRef?.url) return '\u5c3e\u5e27';
+        return String(ref?.role || '').trim() || '\u53c2\u8003\u56fe';
+    };
+    const connectedPrompt = sources.map(source => String(source.prompt || '').trim()).filter(Boolean).join('\n\n');
+    const brief = [String(node.geminiBrief || '').trim(), connectedPrompt].filter(Boolean).join('\n\n').slice(0, 6000);
+    const duration = Math.max(2, Math.min(15, Number(node.geminiDuration || 8) || 8));
+    const aspectRatio = String(node.geminiAspectRatio || '9:16').trim() || '9:16';
+    const referenceNames = refs.map((ref, index) => `${index + 1}. ${roleForReference(ref)}\uff1a${ref.name || (mediaKindForRef(ref) === 'video' ? '\u89c6\u9891\u53c2\u8003' : '\u56fe\u7247\u53c2\u8003')}`).join('\uff1b');
+    const frameRule = [
+        startRef ? `\u9996\u5e27\u53c2\u8003\uff1a${startRef.name || '\u56fe\u7247 1'}\uff0c\u4ee5\u5176\u4f5c\u4e3a\u8d77\u59cb\u6784\u56fe\u3001\u4e3b\u4f53\u4f4d\u7f6e\u4e0e\u4ea7\u54c1\u72b6\u6001\u7684\u4f9d\u636e\u3002` : '\u9996\u5e27\uff1a\u672a\u8fde\u63a5\u56fe\u7247\u3002',
+        endRef ? `\u5c3e\u5e27\u53c2\u8003\uff1a${endRef.name || '\u56fe\u7247 2'}\uff0c\u4ee5\u5176\u4f5c\u4e3a\u955c\u5934\u7ed3\u675f\u753b\u9762\u4e0e\u4ea7\u54c1\u72b6\u6001\u7684\u4f9d\u636e\u3002` : '\u5c3e\u5e27\uff1a\u672a\u5355\u72ec\u8fde\u63a5\uff0c\u4fdd\u6301\u9996\u5e27\u4e3b\u4f53\u4e0e\u753b\u9762\u8fde\u7eed\u6027\u3002'
+    ].join(' ');
+    const prompt = [
+        `\u751f\u6210\u4e00\u6761 ${duration} \u79d2\u3001${aspectRatio} \u7684\u7535\u5546\u4ea7\u54c1\u5c55\u793a\u77ed\u89c6\u9891\u3002`,
+        `\u4efb\u52a1\u76ee\u6807\uff1a${brief || '\u7a81\u51fa\u4ea7\u54c1\u5356\u70b9\u4e0e\u4f7f\u7528\u573a\u666f\u3002'}`,
+        frameRule,
+        `\u53c2\u8003\u7d20\u6750\uff1a${referenceNames || '\u672c\u6b21\u672a\u8fde\u63a5\u53c2\u8003\u7d20\u6750\u3002'}`,
+        '\u53c2\u8003\u7d20\u6750\u4f7f\u7528\u89c4\u5219\uff1a\u4ea7\u54c1\u5305\u88c5\u3001\u989c\u8272\u3001\u6750\u8d28\u3001\u6bd4\u4f8b\u548c\u54c1\u724c\u6807\u8bc6\u4ee5\u4ea7\u54c1\u53c2\u8003\u56fe\u4e3a\u51c6\uff1b\u98ce\u683c\u53c2\u8003\u4ec5\u7528\u4e8e\u8272\u8c03\u3001\u5149\u7ebf\u548c\u955c\u5934\u6c1b\u56f4\uff0c\u4e0d\u590d\u5236\u5176\u4e2d\u7684\u6587\u5b57\u3001\u4eba\u7269\u6216\u54c1\u724c\u3002',
+        '\u955c\u5934\u8981\u6c42\uff1a\u4e00\u4e2a\u4e3b\u4f53\u3001\u4e00\u4e2a\u8fde\u8d2f\u955c\u5934\uff0c\u955c\u5934\u7f13\u6162\u63a8\u8fdb\u6216\u8f7b\u5fae\u73af\u7ed5\uff1b\u4ea7\u54c1\u59cb\u7ec8\u6e05\u6670\u3001\u5b8c\u6574\u3001\u6bd4\u4f8b\u7a33\u5b9a\u3002',
+        '\u9650\u5236\uff1a\u4e0d\u8981\u65b0\u589e\u4ea7\u54c1\u6216\u5305\u88c5\uff0c\u4e0d\u8981\u7be1\u6539\u54c1\u724c\u6807\u8bc6\uff0c\u4e0d\u8981\u751f\u6210\u4e0d\u6e05\u6670\u6216\u9519\u8bef\u6587\u5b57\uff0c\u4e0d\u8981\u51fa\u73b0\u591a\u4f59\u624b\u90e8\u3001\u4eba\u7269\u6216\u955c\u5934\u8df3\u53d8\u3002',
+        '\u8f93\u51fa\uff1a\u65e0\u5b57\u5e55\u3001\u65e0\u914d\u97f3\u3001\u65e0\u989d\u5916 logo\u3002'
+    ].join('\n\n');
+    return {sources, refs, imageRefs, startRef, endRef, roleForReference, prompt, duration, aspectRatio};
+}
+async function copyGeminiWebVideoPrompt(nodeId){
+    const node = nodes.find(item => item.id === nodeId);
+    if(!node) return;
+    const packet = geminiWebVideoTaskPayload(node);
+    if(await copyTextToClipboard(packet.prompt)) setStatus('Gemini 视频提示词已复制');
+}
+function openGeminiWebVideo(){
+    window.open('https://gemini.google.com/', '_blank', 'noopener');
+}
+async function refreshGeminiWebHandoff(nodeId, attempt=0){
+    const node = nodes.find(item => item.id === nodeId);
+    if(!node?.geminiHandoffId || !node?.geminiHandoffToken) return;
+    try {
+        const response = await fetch(`/api/gemini-web-handoffs/${encodeURIComponent(node.geminiHandoffId)}?token=${encodeURIComponent(node.geminiHandoffToken)}`);
+        if(!response.ok) return;
+        const data = await response.json();
+        const status = String(data.status || 'created');
+        const detail = String(data.detail || '');
+        if(node.geminiHandoffStatus !== status || node.geminiHandoffDetail !== detail){
+            node.geminiHandoffStatus = status;
+            node.geminiHandoffDetail = detail;
+            render();
+            scheduleSave();
+        }
+        if(['created','preparing'].includes(status) && attempt < 12){
+            window.setTimeout(() => void refreshGeminiWebHandoff(nodeId, attempt + 1), 1500);
+        }
+    } catch(_) {}
+}
+async function prepareGeminiWebVideoHandoff(nodeId){
+    const node = nodes.find(item => item.id === nodeId);
+    if(!node) return;
+    const packet = geminiWebVideoTaskPayload(node);
+    const references = packet.imageRefs.map(ref => ({url:ref.url, name:ref.name || '\u53c2\u8003\u56fe', role:packet.roleForReference(ref)}));
+    if(!references.length){
+        showErrorModal('\u8bf7\u5148\u5411 Gemini \u7f51\u9875\u89c6\u9891\u4efb\u52a1\u8fde\u63a5\u81f3\u5c11\u4e00\u5f20\u672c\u673a\u56fe\u7247\u7d20\u6750\uff0c\u5e76\u5c06\u5176\u8bbe\u4e3a\u9996\u5e27\u3001\u5c3e\u5e27\u6216\u53c2\u8003\u56fe\u3002', '\u7f3a\u5c11\u53c2\u8003\u56fe');
+        return;
+    }
+    const geminiTab = window.open('about:blank', '_blank');
+    if(!geminiTab){
+        showErrorModal('\u6d4f\u89c8\u5668\u62e6\u622a\u4e86\u65b0\u6807\u7b7e\u9875\u3002\u8bf7\u5141\u8bb8\u6b64\u7ad9\u70b9\u6253\u5f00 Gemini \u540e\u518d\u8bd5\u3002', '\u65e0\u6cd5\u6253\u5f00 Gemini');
+        return;
+    }
+    try { geminiTab.opener = null; } catch(_) {}
+    try {
+        const response = await fetch('/api/gemini-web-handoffs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({title:'Gemini \u7f51\u9875\u89c6\u9891\u4efb\u52a1', prompt:packet.prompt, references})});
+        if(!response.ok) throw new Error(await responseErrorMessage(response, '\u521b\u5efa Gemini \u7f51\u9875\u4ea4\u63a5\u4efb\u52a1\u5931\u8d25'));
+        const handoff = await response.json();
+        node.geminiHandoffId = handoff.handoff_id || '';
+        node.geminiHandoffToken = handoff.token || '';
+        node.geminiHandoffStatus = 'created';
+        node.geminiHandoffDetail = '\u6b63\u5728\u7b49\u5f85 Chrome \u6269\u5c55\u4e0a\u4f20\u53c2\u8003\u56fe\u5e76\u586b\u5199\u63d0\u793a\u8bcd\u3002';
+        node.geminiStatus = 'handoff';
+        scheduleSave();
+        render();
+        const hash = new URLSearchParams({genmapHandoff:String(node.geminiHandoffId), token:String(node.geminiHandoffToken), server:window.location.origin}).toString();
+        geminiTab.location.replace(`https://gemini.google.com/app#${hash}`);
+        void refreshGeminiWebHandoff(node.id);
+        setStatus('\u5df2\u6253\u5f00 Gemini\uff0c\u7b49\u5f85\u672c\u5730 Chrome \u6269\u5c55\u5e26\u5165\u9996\u5c3e\u5e27\u548c\u63d0\u793a\u8bcd');
+    } catch(error) {
+        try { geminiTab.close(); } catch(_) {}
+        showErrorModal(error?.message || '\u521b\u5efa Gemini \u7f51\u9875\u4ea4\u63a5\u4efb\u52a1\u5931\u8d25', '\u65e0\u6cd5\u5e26\u5165 Gemini');
+    }
+}
+function importGeminiWebVideoResult(nodeId){
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'video/*,.mp4,.webm,.mov,.m4v';
+    input.onchange = async () => {
+        const file = input.files?.[0];
+        const node = nodes.find(item => item.id === nodeId);
+        if(!file || !node) return;
+        if(mediaKindForUpload(file) !== 'video'){
+            showErrorModal('请选择 MP4、WebM、MOV 等视频文件。', '无法导入视频');
+            return;
+        }
+        const form = new FormData();
+        form.append('files', file);
+        try {
+            const response = await fetch('/api/ai/upload', {method:'POST', body:form});
+            if(!response.ok) throw new Error(await responseErrorMessage(response, '视频导入失败'));
+            const data = await response.json();
+            const uploaded = (data.files || []).find(item => item?.url && item.kind === 'video');
+            if(!uploaded) throw new Error('未识别到可用的视频文件。');
+            const output = {url:uploaded.url, name:uploaded.name || file.name, kind:'video', provider:'gemini-web', account:String(node.geminiAccount || 'A'), prompt:geminiWebVideoTaskPayload(node).prompt, created_at:new Date().toISOString()};
+            node.generatedOutputs = [...(node.generatedOutputs || []), output];
+            node.geminiStatus = 'completed';
+            node.geminiLastImportedAt = output.created_at;
+            syncConnectedOutputsFromGenerated(node, [output]);
+            render();
+            scheduleSave();
+            setStatus('Gemini 网页生成的视频已导入画布');
+        } catch(error) {
+            showErrorModal(error.message || '视频导入失败', '无法导入视频');
+        }
+    };
+    input.click();
+}
+function renderGeminiWebVideoTaskBody(node){
+    const packet = geminiWebVideoTaskPayload(node);
+    const statusOptions = [['draft','\u5f85\u751f\u6210'], ['handoff','\u5df2\u5e26\u5165\u7f51\u9875'], ['generating','\u7f51\u9875\u751f\u6210\u4e2d'], ['review','\u5f85\u7b5b\u9009'], ['completed','\u5df2\u91c7\u7528'], ['redo','\u5f85\u91cd\u505a']];
+    const frameOptionHtml = value => packet.imageRefs.map((ref, index) => `<option value="${escapeAttr(ref.url)}" ${ref.url === value ? 'selected' : ''}>${escapeHtml(ref.name || `\u56fe\u7247\u53c2\u8003 ${index + 1}`)}</option>`).join('');
+    const refsHtml = packet.refs.length ? packet.refs.map((ref, index) => {
+        const kind = mediaKindForRef(ref);
+        const role = packet.roleForReference(ref);
+        const preview = kind === 'image' ? `<img src="${escapeAttr(ref.url)}" alt="${escapeAttr(ref.name || `\u53c2\u8003\u56fe ${index + 1}`)}" loading="lazy">` : `<i data-lucide="${kind === 'video' ? 'video' : 'file'}" class="w-4 h-4"></i>`;
+        return `<div class="gemini-web-ref" title="${escapeAttr(ref.name || '')}">${preview}<span>${escapeHtml(ref.name || `${kind === 'video' ? '\u89c6\u9891' : '\u56fe\u7247'}\u53c2\u8003 ${index + 1}`)}</span><em>${escapeHtml(role)}</em></div>`;
+    }).join('') : '<div class="gemini-web-empty">\u8fde\u63a5\u4ea7\u54c1\u56fe\u3001\u573a\u666f\u56fe\u6216\u63d0\u793a\u8bcd\u5361\u540e\uff0c\u4f1a\u81ea\u52a8\u6c47\u603b\u4e3a\u7f51\u9875\u751f\u6210\u4efb\u52a1\u3002</div>';
+    const outputs = (node.generatedOutputs || []).filter(item => outputUrlValue(item));
+    const outputsHtml = outputs.length ? `<div class="gemini-web-result-list">${outputs.map((item, index) => `<div class="gemini-web-result"><div class="gemini-web-result-preview">${canvasVideoPreviewHtml(item.url, 640, 'controls preload="metadata"')}</div><span>${escapeHtml(item.name || `\u5df2\u5bfc\u5165\u89c6\u9891 ${index + 1}`)}</span></div>`).join('')}</div>` : '';
+    const wrap = document.createElement('div');
+    wrap.className = 'gemini-web-video-task';
+    wrap.innerHTML = `
+        <div class="gemini-web-note"><i data-lucide="mouse-pointer-click" class="w-3.5 h-3.5"></i><span>?\u5e26\u5165 Gemini?\u4f1a\u4e0a\u4f20\u9996\u5e27\u3001\u5c3e\u5e27\u548c\u63d0\u793a\u8bcd\u5230\u5df2\u767b\u5f55\u7f51\u9875\uff1b\u753b\u5e03\u4e0d\u4f1a\u8bfb\u53d6\u8d26\u53f7\u6216 Cookie\uff0c\u4e5f\u4e0d\u4f1a\u70b9\u51fb\u751f\u6210\u3002\u8bf7\u5728\u7f51\u9875\u68c0\u67e5\u540e\u624b\u52a8\u751f\u6210\u3002</span></div>
+        <div class="gemini-web-grid"><label class="field"><div class="setting-title">\u751f\u6210\u8d26\u53f7</div><select class="select-lite" data-gemini-field="geminiAccount"><option value="A" ${String(node.geminiAccount || 'A') === 'A' ? 'selected' : ''}>Gemini A</option><option value="B" ${String(node.geminiAccount || 'A') === 'B' ? 'selected' : ''}>Gemini B</option></select></label><label class="field"><div class="setting-title">\u4efb\u52a1\u72b6\u6001</div><select class="select-lite" data-gemini-field="geminiStatus">${statusOptions.map(([value,label]) => `<option value="${value}" ${String(node.geminiStatus || 'draft') === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label></div>
+        <div class="gemini-web-grid"><label class="field"><div class="setting-title">\u65f6\u957f\uff08\u79d2\uff09</div><input class="setting-input" data-gemini-field="geminiDuration" type="number" min="2" max="15" value="${escapeAttr(String(packet.duration))}"></label><label class="field"><div class="setting-title">\u753b\u5e45</div><select class="select-lite" data-gemini-field="geminiAspectRatio"><option value="9:16" ${packet.aspectRatio === '9:16' ? 'selected' : ''}>\u7ad6\u7248 9:16</option><option value="16:9" ${packet.aspectRatio === '16:9' ? 'selected' : ''}>\u6a2a\u7248 16:9</option><option value="1:1" ${packet.aspectRatio === '1:1' ? 'selected' : ''}>\u65b9\u5f62 1:1</option></select></label></div>
+        ${packet.imageRefs.length ? `<div class="gemini-web-grid"><label class="field"><div class="setting-title">\u9996\u5e27</div><select class="select-lite" data-gemini-field="geminiStartRefUrl"><option value="" ${!node.geminiStartRefUrl ? 'selected' : ''}>\u81ea\u52a8\uff08\u9996\u5f20\u56fe\u7247\uff09</option>${frameOptionHtml(node.geminiStartRefUrl)}</select></label><label class="field"><div class="setting-title">\u5c3e\u5e27</div><select class="select-lite" data-gemini-field="geminiEndRefUrl"><option value="" ${!node.geminiEndRefUrl ? 'selected' : ''}>\u81ea\u52a8\uff08\u7b2c\u4e8c\u5f20\u56fe\u7247\uff09</option>${frameOptionHtml(node.geminiEndRefUrl)}</select></label></div>` : ''}
+        <label class="field"><div class="setting-title">\u955c\u5934\u4efb\u52a1</div><textarea class="llm-input-area" data-gemini-field="geminiBrief" style="height:74px">${escapeHtml(node.geminiBrief || '')}</textarea></label>
+        <div class="setting-title" style="margin-top:8px">\u5df2\u8fde\u63a5\u53c2\u8003\u7d20\u6750</div><div class="gemini-web-ref-list">${refsHtml}</div>
+        <div class="setting-title" style="margin-top:8px">Gemini \u7f51\u9875\u63d0\u793a\u8bcd</div><textarea class="llm-input-area gemini-web-prompt" readonly style="height:150px">${escapeHtml(packet.prompt)}</textarea>
+        <div class="gemini-web-actions"><button type="button" class="llm-run" data-gemini-handoff><i data-lucide="external-link" class="w-4 h-4"></i>\u5e26\u5165 Gemini</button><button type="button" class="secondary-btn" data-gemini-copy><i data-lucide="copy" class="w-3.5 h-3.5"></i>\u590d\u5236\u63d0\u793a\u8bcd</button><button type="button" class="secondary-btn" data-gemini-open><i data-lucide="external-link" class="w-3.5 h-3.5"></i>\u4ec5\u6253\u5f00\u7f51\u9875</button><button type="button" class="secondary-btn" data-gemini-import><i data-lucide="upload" class="w-3.5 h-3.5"></i>\u5bfc\u5165\u89c6\u9891</button></div>
+        ${node.geminiHandoffStatus ? `<div class="gemini-web-handoff-status ${escapeAttr(node.geminiHandoffStatus)}">\u7f51\u9875\u5e26\u5165\uff1a${escapeHtml(node.geminiHandoffStatus === 'ready' ? '\u5df2\u5b8c\u6210\uff0c\u8bf7\u5728 Gemini \u68c0\u67e5\u540e\u624b\u52a8\u70b9\u51fb\u751f\u6210\u3002' : node.geminiHandoffDetail || node.geminiHandoffStatus)}</div>` : ''}
+        ${outputsHtml}
+    `;
+    wrap.querySelectorAll('[data-gemini-field]').forEach(input => {
+        input.onmousedown = event => event.stopPropagation();
+        input.oninput = event => {
+            const field = event.target.dataset.geminiField;
+            node[field] = field === 'geminiDuration' ? Math.max(2, Math.min(15, Number(event.target.value || 8))) : event.target.value;
+            if(['geminiBrief','geminiDuration','geminiAspectRatio','geminiStartRefUrl','geminiEndRefUrl'].includes(field)){
+                const prompt = wrap.querySelector('.gemini-web-prompt');
+                if(prompt) prompt.value = geminiWebVideoTaskPayload(node).prompt;
+            }
+            scheduleSave();
+        };
+    });
+    const handoff = wrap.querySelector('[data-gemini-handoff]');
+    handoff.onmousedown = event => event.stopPropagation();
+    handoff.onclick = event => { event.stopPropagation(); void prepareGeminiWebVideoHandoff(node.id); };
+    const copy = wrap.querySelector('[data-gemini-copy]');
+    copy.onmousedown = event => event.stopPropagation();
+    copy.onclick = event => { event.stopPropagation(); void copyGeminiWebVideoPrompt(node.id); };
+    const open = wrap.querySelector('[data-gemini-open]');
+    open.onmousedown = event => event.stopPropagation();
+    open.onclick = event => { event.stopPropagation(); openGeminiWebVideo(); };
+    const importButton = wrap.querySelector('[data-gemini-import]');
+    importButton.onmousedown = event => event.stopPropagation();
+    importButton.onclick = event => { event.stopPropagation(); importGeminiWebVideoResult(node.id); };
+    return wrap;
+}
 function addGeneratorNode(point){
     const p = point || defaultPoint(120, 0);
     const providerId = imageApiProviders()[0]?.id || '';
@@ -4538,6 +4755,114 @@ function addOutputNode(point){
     const p = point || defaultPoint(260, 0);
     return addNode({id:uid('out'), type:'output', x:p.x, y:p.y, images:[]});
 }
+function addDetailPreviewNode(point){
+    const p = point || defaultPoint(300, 0);
+    return addNode({id:uid('detail-preview'), type:'detail-preview', title:'\u8be6\u60c5\u9875\u62fc\u63a5\u9884\u89c8', x:p.x, y:p.y, w:390, h:640, detailItems:[], imageOrder:[]});
+}
+function detailPreviewItems(node){
+    const byUrl = new Map();
+    const add = item => {
+        const url = String(item?.url || '').trim();
+        if(!url || isVideoUrl(url) || isAudioUrl(url) || byUrl.has(url)) return;
+        byUrl.set(url, {url, name:String(item?.name || outputImageName(url) || '\u56fe\u7247').trim(), kind:'image'});
+    };
+    (node?.detailItems || []).forEach(add);
+    executionConnections().filter(connection => connection.to === node?.id)
+        .map(connection => nodes.find(item => item.id === connection.from))
+        .filter(Boolean)
+        .forEach(source => imageRefsFromNode(source).forEach(add));
+    const preferred = Array.isArray(node?.imageOrder) ? node.imageOrder : [];
+    const result = [];
+    preferred.forEach(url => {
+        const item = byUrl.get(url);
+        if(item){ result.push(item); byUrl.delete(url); }
+    });
+    byUrl.forEach(item => result.push(item));
+    return result;
+}
+function detailPreviewDropAsset(dataTransfer){
+    const outputUrl = String(dataTransfer?.getData('application/x-canvas-output-image') || '').trim();
+    if(outputUrl) return {url:outputUrl, name:outputImageName(outputUrl), kind:'image'};
+    const raw = String(dataTransfer?.getData('application/x-canvas-asset') || '').trim();
+    if(raw) try {
+        const asset = JSON.parse(raw);
+        if(asset?.url && String(asset.kind || 'image').toLowerCase() === 'image') return {url:String(asset.url), name:String(asset.name || outputImageName(asset.url) || '\u56fe\u7247'), kind:'image'};
+    } catch(_) {}
+    const textUrl = String(dataTransfer?.getData('text/uri-list') || dataTransfer?.getData('text/plain') || '').trim().split(/\r?\n/)[0];
+    if(textUrl && !isVideoUrl(textUrl) && !isAudioUrl(textUrl)) return {url:textUrl, name:outputImageName(textUrl), kind:'image'};
+    return null;
+}
+function renderDetailPreviewBody(node){
+    const items = detailPreviewItems(node);
+    const content = items.length
+        ? items.map((item,index) => `<div class="detail-preview-item" draggable="true" data-detail-preview-url="${escapeAttr(item.url)}" title="\u62d6\u52a8\u8c03\u6574\u987a\u5e8f"><div class="detail-preview-order">${index + 1}</div><img src="${escapeAttr(item.url)}" alt="${escapeAttr(item.name || '\u8be6\u60c5\u9875\u56fe\u7247')}" loading="lazy" draggable="false"><div class="detail-preview-name">${escapeHtml(item.name || `\u7b2c ${index + 1} \u5f20`)}</div></div>`).join('')
+        : `<div class="detail-preview-empty"><i data-lucide="gallery-vertical-end"></i><strong>\u62d6\u5165\u56fe\u7247\u6216\u8fde\u63a5\u56fe\u7247\u5361</strong><span>\u6309\u4e0a\u4e0b\u987a\u5e8f\u76f4\u63a5\u9884\u89c8\u8be6\u60c5\u9875\u957f\u56fe\u6548\u679c</span></div>`;
+    const wrap = document.createElement('div');
+    wrap.className = 'detail-preview-card';
+    wrap.innerHTML = `<div class="detail-preview-meta"><span>${items.length ? `\u5df2\u62fc\u63a5 ${items.length} \u5f20` : '\u7b49\u5f85\u56fe\u7247'}</span><span>\u62d6\u52a8\u7f29\u7565\u56fe\u8c03\u6574\u987a\u5e8f</span></div><div class="detail-preview-scroll">${content}</div>`;
+    bindDetailPreviewBody(wrap, node);
+    return wrap;
+}
+function setDetailPreviewOrder(node, fromUrl, beforeUrl){
+    const urls = detailPreviewItems(node).map(item => item.url);
+    const fromIndex = urls.indexOf(fromUrl);
+    const beforeIndex = urls.indexOf(beforeUrl);
+    if(fromIndex < 0 || beforeIndex < 0 || fromIndex === beforeIndex) return false;
+    pushUndo();
+    urls.splice(fromIndex, 1);
+    urls.splice(urls.indexOf(beforeUrl), 0, fromUrl);
+    node.imageOrder = urls;
+    scheduleSave();
+    render();
+    return true;
+}
+function appendDetailPreviewItem(node, item){
+    if(!node || !item?.url || detailPreviewItems(node).some(existing => existing.url === item.url)) return false;
+    const currentUrls = detailPreviewItems(node).map(existing => existing.url);
+    pushUndo();
+    node.detailItems = [...(node.detailItems || []), {url:item.url, name:item.name || outputImageName(item.url), kind:'image'}];
+    node.imageOrder = [...currentUrls, item.url];
+    scheduleSave();
+    render();
+    return true;
+}
+function bindDetailPreviewBody(card, node){
+    const scroll = card.querySelector('.detail-preview-scroll');
+    let draggingUrl = '';
+    scroll?.addEventListener('dragover', event => {
+        const internal = String(event.dataTransfer?.getData('application/x-detail-preview-item') || '').trim();
+        const incoming = detailPreviewDropAsset(event.dataTransfer);
+        if(!internal && !incoming) return;
+        event.preventDefault(); event.stopPropagation();
+        card.classList.add('drag-over');
+        event.dataTransfer.dropEffect = internal ? 'move' : 'copy';
+    });
+    scroll?.addEventListener('dragleave', event => {
+        if(!scroll.contains(event.relatedTarget)) card.classList.remove('drag-over');
+    });
+    scroll?.addEventListener('drop', event => {
+        const internal = String(event.dataTransfer?.getData('application/x-detail-preview-item') || '').trim();
+        const targetUrl = String(event.target?.closest?.('[data-detail-preview-url]')?.dataset?.detailPreviewUrl || '').trim();
+        const incoming = detailPreviewDropAsset(event.dataTransfer);
+        if(!internal && !incoming) return;
+        event.preventDefault(); event.stopPropagation(); card.classList.remove('drag-over');
+        if(internal && targetUrl) setDetailPreviewOrder(node, internal, targetUrl);
+        else if(incoming) appendDetailPreviewItem(node, incoming);
+    });
+    card.querySelectorAll('[data-detail-preview-url]').forEach(item => {
+        const url = item.dataset.detailPreviewUrl || '';
+        item.addEventListener('mousedown', event => event.stopPropagation(), true);
+        item.addEventListener('dragstart', event => {
+            draggingUrl = url;
+            event.stopPropagation();
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('application/x-detail-preview-item', url);
+            item.classList.add('dragging');
+        });
+        item.addEventListener('dragend', () => { draggingUrl = ''; item.classList.remove('dragging'); card.classList.remove('drag-over'); });
+        item.addEventListener('click', event => { event.stopPropagation(); if(!draggingUrl && url) openOutputLightbox(url, node); });
+    });
+}
 function openCreateMenu(clientX, clientY){
     menuPoint = screenToWorld(clientX, clientY);
     closeLinkCreateMenu();
@@ -4569,6 +4894,8 @@ function linkCreateOptions(state){
                 {type:'rh', label:tr('canvas.rhGenerate'), icon:'workflow'},
                 {type:'ltxDirector', label:tr('canvas.ltxDirector'), icon:'film'},
                 {type:'video', label:tr('canvas.videoGenerateNode'), icon:'clapperboard'},
+                {type:'detail-preview', label:'\u8be6\u60c5\u9875\u62fc\u63a5\u9884\u89c8', icon:'gallery-vertical-end'},
+                {type:'gemini-web-video', label:'Gemini 网页视频任务', icon:'sparkles'},
                 ...(node.type === 'output' ? [] : [{type:'llm', label:'LLM', icon:'message-square-text'}, {type:'hermes-agent', label:'Hermes', icon:'briefcase-business'}, {type:'videoAnalysis', label:'视频拆解', icon:'scan-video'}])
             ];
         }
@@ -4994,6 +5321,7 @@ function createNodeByType(type, point){
     if(type === 'llm') return addLLMNode(point);
     if(type === 'hermes-agent') return addHermesAgentNode(point);
     if(type === 'videoAnalysis') return addVideoBreakdownNode(point);
+    if(type === 'gemini-web-video') return addGeminiWebVideoTaskNode(point);
     if(type === 'generator') return addGeneratorNode(point);
     if(type === 'msgen') return addMsGenNode(point);
     if(type === 'video') return addVideoNode(point);
@@ -5014,6 +5342,7 @@ function createNodeByType(type, point){
     if(type === 'opportunity-text') return addOpportunityTextAsset(point);
     if(type === 'opportunity-group') return addOpportunityAssetGroup(point);
     if(type === 'opportunity-image-task') return addOpportunityNode('image_task', point);
+    if(type === 'detail-preview') return addDetailPreviewNode(point);
     if(type === 'output') return addOutputNode(point);
     return null;
 }
@@ -5226,6 +5555,7 @@ function bindCanvasToolbarLayoutDropZone(zone, zoneName){
     if(type === 'llm') addLLMNode(menuPoint);
     if(type === 'hermes-agent') addHermesAgentNode(menuPoint);
     if(type === 'videoAnalysis') addVideoBreakdownNode(menuPoint);
+    if(type === 'gemini-web-video') addGeminiWebVideoTaskNode(menuPoint);
     if(type === 'generator') addGeneratorNode(menuPoint);
     if(type === 'msgen') addMsGenNode(menuPoint);
     if(type === 'video') addVideoNode(menuPoint);
@@ -5246,6 +5576,7 @@ function bindCanvasToolbarLayoutDropZone(zone, zoneName){
     if(type === 'opportunity-group') addOpportunityAssetGroup(menuPoint);
     if(type === 'opportunity-processor') void openOpportunityProcessorPicker(null, menuPoint);
     if(type === 'opportunity-image-task') addOpportunityNode('image_task', menuPoint);
+    if(type === 'detail-preview') addDetailPreviewNode(menuPoint);
     if(type === 'output') addOutputNode(menuPoint);
 }
 function mediaKindForUpload(file){
@@ -10323,7 +10654,7 @@ function renderNode(node){
         if(node.type === 'output') openOutputNodeMenu(node.id, e.clientX, e.clientY);
         else openGeneratorNodeMenu(node.id, e.clientX, e.clientY);
     };
-    let title = node.type === 'image' ? 'Image' : node.type === 'prompt' ? (node.hermesAction ? '\u5f85\u6267\u884c\u4efb\u52a1' : 'Prompt') : node.type === 'loop' ? tr('canvas.loopNode') : node.type === 'promptGroup' ? 'Prompts' : node.type === 'group' ? 'Group' : node.type === 'output' ? 'Output' : node.type === 'llm' ? (isVideoBreakdownNode(node) ? '视频拆解' : 'LLM') : node.type === 'comfy' ? 'ComfyUI' : node.type === 'ltxDirector' ? tr('canvas.ltxDirector') : node.type === 'rh' ? 'RunningHub' : node.type === 'msgen' ? tr('canvas.modelscopeGenerate') : node.type === 'video' ? tr('canvas.videoGenerateNode') : tr('canvas.apiGenerate');
+    let title = node.type === 'image' ? 'Image' : node.type === 'prompt' ? (node.hermesAction ? '\u5f85\u6267\u884c\u4efb\u52a1' : 'Prompt') : node.type === 'loop' ? tr('canvas.loopNode') : node.type === 'promptGroup' ? 'Prompts' : node.type === 'group' ? 'Group' : node.type === 'detail-preview' ? '\u8be6\u60c5\u9875\u62fc\u63a5\u9884\u89c8' : node.type === 'gemini-web-video' ? 'Gemini 网页视频任务' : node.type === 'output' ? 'Output' : node.type === 'llm' ? (isVideoBreakdownNode(node) ? '视频拆解' : 'LLM') : node.type === 'comfy' ? 'ComfyUI' : node.type === 'ltxDirector' ? tr('canvas.ltxDirector') : node.type === 'rh' ? 'RunningHub' : node.type === 'msgen' ? tr('canvas.modelscopeGenerate') : node.type === 'video' ? tr('canvas.videoGenerateNode') : tr('canvas.apiGenerate');
     if(node.type === 'hermes-agent') title = 'Hermes \u5c97\u4f4d\u5206\u6790';
     const displayTitle = isSaimaNode(node) ? (node.title || 'Saima') : isOpportunityNode(node) ? (node.title || '产品机会节点') : node.type === 'group' && node.title ? node.title : node.type === 'image' && node.url ? nodeTitleForMedia(node) : title;
     // 失败徽章只在一键运行模式中显示，单节点失败已通过 alert 提示
@@ -10485,7 +10816,10 @@ function renderNode(node){
             };
             body.ondblclick = openGroupPreview;
         }
-    }    if(node.type === 'promptGroup') {
+    }
+    if(node.type === 'detail-preview') body.appendChild(renderDetailPreviewBody(node));
+    if(node.type === 'gemini-web-video') body.appendChild(renderGeminiWebVideoTaskBody(node));
+    if(node.type === 'promptGroup') {
         const promptNodes = (node.items || []).map(id => nodes.find(n => n.id === id)).filter(Boolean);
         body.innerHTML = `<div class="text-[11px] text-gray-400">${promptNodes.length} ${tr('canvas.promptCount')} ${tr('canvas.grouped')}</div>`;
     }
@@ -10600,8 +10934,8 @@ function renderNode(node){
         if(e.button !== 0 || !isNodeDragSurface(e.target)) return;
         startNodeDrag(e, node);
     };
-    const canInput = isSaimaNode(node) || isOpportunityNode(node) || ['generator','comfy','ltxDirector','output','llm','hermes-agent','msgen','video','rh'].includes(node.type) || (node.type === 'loop' && (node.imageInput || node.showPrompt));
-    const canOutput = isSaimaNode(node) || isOpportunityNode(node) || ['image','prompt','loop','group','promptGroup','generator','comfy','ltxDirector','llm','hermes-agent','msgen','video','rh','output'].includes(node.type);
+    const canInput = isSaimaNode(node) || isOpportunityNode(node) || ['generator','comfy','ltxDirector','output','detail-preview','gemini-web-video','llm','hermes-agent','msgen','video','rh'].includes(node.type) || (node.type === 'loop' && (node.imageInput || node.showPrompt));
+    const canOutput = isSaimaNode(node) || isOpportunityNode(node) || ['image','prompt','loop','group','promptGroup','generator','comfy','ltxDirector','llm','hermes-agent','msgen','video','rh','gemini-web-video','output'].includes(node.type);
     if(canInput) el.insertAdjacentHTML('beforeend', `<div class="port in" title="${tr('canvas.connectHere')}"></div>`);
     if(canOutput) el.insertAdjacentHTML('beforeend', `<div class="port out" title="${tr('canvas.dragConnect')}"></div>`);
     el.insertAdjacentHTML('beforeend', `<div class="resize-handle" title="${tr('canvas.resize')}"></div>`);
@@ -10776,6 +11110,8 @@ function defaultNodeSize(type){
     if(type === 'rh') return {w:430, h:0};
     if(type === 'comfy') return {w:420, h:460};
     if(type === 'ltxDirector') return {w:1000, h:800};
+    if(type === 'detail-preview') return {w:390, h:640};
+    if(type === 'gemini-web-video') return {w:420, h:0};
     if(type === 'output') return {w:460, h:0};
     return {w:260, h:0};
 }
@@ -12506,11 +12842,12 @@ function renderLLMBody(node){
     const imgBadge = mediaBadgeText ? `<div style="display:flex;align-items:center;gap:6px;padding:5px 10px;border-radius:8px;background:rgba(16,185,129,.12);color:#047857;font-size:10.5px;font-weight:700;width:fit-content;line-height:1.4"><i data-lucide="${videos.length && !imgs.length ? 'video' : 'image'}" class="w-3 h-3"></i>已连接 ${mediaBadgeText} · 需选支持视觉或视频的模型</div>` : '';    node.showSystem = Boolean(node.showSystem);
     wrap.innerHTML = `
         <div class="llm-row">
-            <select class="select-lite llm-provider-select" style="flex:1">${chatProviderOptions(llmProv)}</select>
-            <select class="select-lite llm-model">${modelOpts}</select>
+            <select class="select-lite llm-provider-select" style="flex:1" aria-label='LLM provider' title='Choose provider for this node'>${chatProviderOptions(llmProv)}</select>
+            <select class="select-lite llm-model" aria-label='LLM model' title='Choose model for this node'>${modelOpts}</select>
             <div class="llm-mode"><button data-mode="node">${tr('canvas.nodeMode')}</button><button data-mode="chat">${tr('canvas.chatMode')}</button></div>
             <button class="llm-sys-toggle ${node.showSystem ? 'active' : ''}" type="button">System</button>
         </div>
+        ${llmProv === 'gemini-cli' ? `<div class="llm-cli-capability-note"><i data-lucide="info" class="w-3.5 h-3.5"></i><span>Gemini CLI: the selected model is saved with this node. Image files are passed as local-file context. Complete CLI sign-in before use; image generation remains model-dependent.</span></div>` : ''}
         ${imgBadge}
         ${videoAnalysisPanel}
         ${node.showSystem ? `<textarea class="llm-system" placeholder="${tr('canvas.systemPrompt')}">${escapeHtml(node.systemPrompt || '')}</textarea>` : ''}
@@ -15054,7 +15391,7 @@ function updateComfyField(node, input, event){
 
 const CANVAS_GENERATOR_TYPES = ['generator','msgen','comfy','ltxDirector','video','rh'];
 const CANVAS_IMAGE_OUTPUT_TYPES = ['generator','msgen','comfy','ltxDirector','rh'];
-const CANVAS_MEDIA_OUTPUT_TYPES = ['generator','msgen','comfy','ltxDirector','video','rh'];
+const CANVAS_MEDIA_OUTPUT_TYPES = ['generator','msgen','comfy','ltxDirector','video','rh','gemini-web-video'];
 function hasExplicitOutputConnection(nodeId){
     return executionConnections().some(c => {
         if(c.from !== nodeId) return false;
@@ -15129,7 +15466,7 @@ function syncConnectedOutputsFromGenerated(node, outputs){
     outputNodesForSource(node.id).forEach(out => appendOutputImagesWithoutDuplicates(out, list));
 }
 function generatedImageRefs(node){
-    const keepGeneratedMedia = ['rh','ltxDirector','video'].includes(node?.type);
+    const keepGeneratedMedia = ['rh','ltxDirector','video','gemini-web-video'].includes(node?.type);
     return (node?.generatedOutputs || [])
         .map((item, i) => {
             const url = outputUrlValue(item);
@@ -15268,6 +15605,10 @@ function generatorSources(gen){
                 const kind = mediaKindForOutputItem(found.item);
                 return {id:n.id, type:'outputImage', label:'上游输出', preview:last, refs:[{url:last, name:'output.png', kind, nodeId:n.id, outputIndex:found.index}], prompt:''};
             }
+        }
+        if(n.type === 'gemini-web-video'){
+            const packet = geminiWebVideoTaskPayload(n);
+            return {id:n.id, type:'geminiWebVideo', label:'Gemini 网页视频任务', refs:packet.refs, prompt:packet.prompt};
         }
         if(CANVAS_MEDIA_OUTPUT_TYPES.includes(n.type)){
             const refs = generatedImageRefs(n);
@@ -17093,15 +17434,6 @@ async function runComfyNode(nodeId, opts={}){
 async function callCanvasLLM(node, message, messages=[], options={}){
     let llmProv = resolveChatProviderId(node.llmProvider || 'comfly');
     let model = resolveChatModel(node.model || node.llmMsModel, llmProv);
-    if(isProductOpportunityWorkflow()){
-        const configured=opportunityTextModelConfig();
-        if(configured.error) throw new Error(configured.error);
-        llmProv=configured.provider;
-        model=configured.model;
-        node.llmProvider=llmProv;
-        node.model=model;
-        node.data={...(node.data || {}),provider:llmProv,model};
-    }
     const images = llmInputImages(node);
     const videos = isVideoBreakdownNode(node) ? videoAnalysisVideoUrls(node) : llmInputVideos(node);    const result = await cascadeFetch('/api/canvas-llm', {
         method:'POST',
@@ -17883,7 +18215,7 @@ function makePendingForRun(id, run, node, options={}, task={}){
 }
 function mergeGeneratedOutputs(node, outputs, append=false){
     if(!node) return;
-    const keepGeneratedMedia = ['rh','ltxDirector','video'].includes(node.type);
+    const keepGeneratedMedia = ['rh','ltxDirector','video','gemini-web-video'].includes(node.type);
     const clean = (outputs || []).map(item => {
         const url = outputUrlValue(item);
         if(!url) return null;
@@ -20051,6 +20383,9 @@ function canConnect(fromId, toId){
     if(isSaimaSemanticPair(from, to)) return true;
     if(isOpportunityNode(from) || isOpportunityNode(to)) return false;
     if(isSaimaNode(from) || isSaimaNode(to)) return false;
+    if(to.type === 'detail-preview') return ['image','group','output'].includes(from.type);
+    if(to.type === 'gemini-web-video') return ['prompt','loop','promptGroup','llm','image','group','output'].includes(from.type) || CANVAS_GENERATOR_TYPES.includes(from.type);
+    if(from.type === 'gemini-web-video') return to.type === 'output' || CANVAS_GENERATOR_TYPES.includes(to.type);
     if(CANVAS_GENERATOR_TYPES.includes(from.type)){
         if(to.type === 'output') return true;
         if(CANVAS_MEDIA_OUTPUT_TYPES.includes(from.type) && CANVAS_GENERATOR_TYPES.includes(to.type)){

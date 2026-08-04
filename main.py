@@ -1,5 +1,6 @@
 import json
 import uuid
+import secrets
 import base64
 import hashlib
 import hmac
@@ -2568,6 +2569,22 @@ class AIReference(BaseModel):
     kind: str = ""
     mime: str = ""
 
+class GeminiWebHandoffReference(BaseModel):
+    """A local image attached to an already signed-in Gemini browser tab."""
+    url: str = Field(min_length=1, max_length=2048)
+    name: str = Field(default="reference", max_length=180)
+    role: str = Field(default="reference", max_length=48)
+
+class GeminiWebHandoffRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=12000)
+    title: str = Field(default="Gemini video task", max_length=120)
+    references: List[GeminiWebHandoffReference] = Field(default_factory=list)
+
+class GeminiWebHandoffStatusUpdate(BaseModel):
+    token: str = Field(min_length=12, max_length=160)
+    status: str = Field(min_length=1, max_length=24)
+    detail: str = Field(default="", max_length=600)
+
 class OnlineImageRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=ONLINE_IMAGE_PROMPT_MAX_LENGTH)
     provider_id: str = "comfly"
@@ -2583,6 +2600,9 @@ class ImageTaskQueryRequest(BaseModel):
 
 CANVAS_TASKS: Dict[str, Dict[str, Any]] = {}
 CANVAS_TASK_LOCK = Lock()
+GEMINI_WEB_HANDOFFS: Dict[str, Dict[str, Any]] = {}
+GEMINI_WEB_HANDOFF_LOCK = Lock()
+GEMINI_WEB_HANDOFF_TTL_SECONDS = 15 * 60
 
 class CanvasVideoRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=VIDEO_PROMPT_MAX_LENGTH)
@@ -5501,7 +5521,7 @@ def gemini_cli_parse_stdout(out_text):
 async def run_gemini_cli(prompt, model="", timeout=None, allow_tools=False):
     exe = gemini_cli_executable()
     if not exe:
-        raise HTTPException(status_code=400, detail="未找到 Antigravity CLI。请先安装 Google Antigravity CLI，并完成 agy 登录。")
+        raise HTTPException(status_code=400, detail="No supported Gemini or Antigravity CLI was found. Install and sign in before use.")
     timeout_seconds = timeout or gemini_cli_timeout()
     if is_antigravity_cli(exe):
         args = [exe, "--print-timeout", f"{int(timeout_seconds)}s"]
@@ -5556,7 +5576,7 @@ def gemini_cli_models_payload(raw=None):
         "ok": True,
         "protocol": "gemini-cli",
         "status": 200,
-        "message": "Antigravity CLI 可用，模型列表使用 auto 默认模型。",
+        "message": f"{gemini_cli_display_name()} is available; model list uses the configured default.",
         "model_count": len(all_models),
         "total": len(all_models),
         "image_models": GEMINI_CLI_DEFAULT_IMAGE_MODELS,
@@ -5677,7 +5697,8 @@ async def gemini_cli_chat_text(payload, history_messages=None):
         prompt, image_values = gemini_cli_chat_prompt(payload, history_messages)
         image_paths, temp_paths = await gemini_cli_reference_paths(image_values)
         if image_paths:
-            prompt = f"{prompt}\n\n可参考的本地图片路径：\n" + "\n".join(image_paths)
+            injected_paths = [f"@{str(path).replace(chr(92), '/')}" for path in image_paths]
+            prompt = f"{prompt}\n\nRead the following local image inputs as multimodal references. Do not infer from filenames alone:\n" + "\n".join(injected_paths)
         prompt = f"{prompt}\n\n请直接回答用户，输出纯文本，不要修改项目文件。"
         raw = await run_gemini_cli(
             prompt,
@@ -11195,11 +11216,12 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
         extra_refs = [ref for ref in image_refs if ref not in selected_source_refs and str(ref.get("role") or "").strip().lower() not in {"annotation_guide", "guide"}]
         image_refs = [*selected_source_refs, *extra_refs[:ANNOTATION_EDIT_EXTRA_REFERENCE_MAX]]
     image_request_mode = effective_image_request_mode(provider, model)
-    # GPT-Image-2 reference edits use a dedicated cURL HTTP/1.1 transport; other httpx calls keep the longer read timeout.
+    # GPT-Image-2 reference edits use direct HTTP/1.1; cURL remains an explicit fallback transport.
     request_timeout = httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=20.0) if (is_gpt2 or is_apimart or image_request_mode in {"openai-json", "openai-video-proxy", "openai-responses"}) else AI_REQUEST_TIMEOUT
-    # The configured 0dcloud local proxy reliably carries GPT-Image-2 multipart bodies; direct uploads are disconnected upstream.
+    # GPT-Image-2 is configured to call the custom API directly. The system
+    # 0dcloud proxy intermittently closes its TLS tunnel before an HTTP response.
     image_edit_transport_options = (
-        {"trust_env": True}
+        {"trust_env": False, "http2": False}
         if is_gpt2 and provider.get("id") == "custom-api" and image_refs
         else api_provider_httpx_options(provider)
     )
@@ -11268,16 +11290,10 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                     config_file.write("\n".join(lines) + "\n")
                 curl_args = [
                     curl, "--config", config_path, "--silent", "--show-error", "--http1.1", "--tlsv1.2",
+                    "--noproxy", "*",
                     "--connect-timeout", "20", "--max-time", "240",
                     "--output", body_path, "--write-out", "%{http_code}",
                 ]
-                # Explicitly pass the current Windows/0dcloud system proxy to cURL.
-                # Never retry through a direct route because an edit may already be accepted upstream.
-                if is_gpt2 and provider.get("id") == "custom-api":
-                    proxy_config = urllib.request.getproxies() or {}
-                    proxy_url = str(proxy_config.get("https") or proxy_config.get("http") or "").strip()
-                    if proxy_url:
-                        curl_args.extend(["--proxy", proxy_url])
                 proc = await asyncio.create_subprocess_exec(
                     *curl_args,
                     cwd=BASE_DIR, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -11422,7 +11438,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                         files.append(("mask", (os.path.basename(mask_path), fh, content_type_for_path(mask_path))))
                 if not any(field == "image" for field, _ in files):
                     raise HTTPException(status_code=400, detail="GPT-Image-2 编辑需要至少一张本机可读取的图片素材，当前引用不能转换为上传文件。")
-                use_curl_gpt2_edit_transport = is_gpt2 and provider.get("id") == "custom-api"
+                use_curl_gpt2_edit_transport = False
                 try:
                     # The upstream intermittently closes httpx multipart streams after upload.
                     # Use cURL HTTP/1.1 via the configured local proxy as the single primary route.
@@ -16078,6 +16094,112 @@ async def commit_hermes_agent_memory(payload: HermesMemoryCommitRequest):
     return {"success": True, "profile": profile_id, "session_id": session_id, "memory": result}
 
 # --- 对话管理 ---
+
+
+# --- Gemini Web manual handoff -------------------------------------------------
+# The browser bridge only receives short-lived, local image references. It never
+# reads browser cookies, account data, or clicks Gemini's Generate/Send control.
+def cleanup_gemini_web_handoffs(now=None):
+    now = float(now if now is not None else time.time())
+    with GEMINI_WEB_HANDOFF_LOCK:
+        expired = [key for key, value in GEMINI_WEB_HANDOFFS.items() if float(value.get("expires_at") or 0) <= now]
+        for key in expired:
+            GEMINI_WEB_HANDOFFS.pop(key, None)
+
+
+def gemini_web_handoff_local_reference(reference: GeminiWebHandoffReference):
+    raw_url = str(reference.url or "").strip()
+    if raw_url.startswith(("http://", "https://")):
+        parsed = urllib.parse.urlsplit(raw_url)
+        host = (parsed.hostname or "").lower()
+        if host not in {"localhost", "127.0.0.1", "::1"}:
+            raise HTTPException(status_code=400, detail="Gemini browser handoff accepts only images saved in the local canvas. Import remote images into the asset library first.")
+        raw_url = parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    path = output_file_from_url(raw_url)
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="A reference image is missing or is not a local canvas asset. Refresh the canvas and reconnect it.")
+    content_type = content_type_for_path(path)
+    if not content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Gemini browser handoff currently accepts only image references.")
+    return {
+        "path": path,
+        "name": sanitize_asset_name(reference.name or os.path.basename(path), "reference.png"),
+        "role": str(reference.role or "reference").strip()[:48] or "reference",
+        "content_type": content_type,
+    }
+
+
+def get_gemini_web_handoff(handoff_id: str, token: str):
+    cleanup_gemini_web_handoffs()
+    handoff_id = str(handoff_id or "").strip()
+    with GEMINI_WEB_HANDOFF_LOCK:
+        entry = GEMINI_WEB_HANDOFFS.get(handoff_id)
+        if not entry or not hmac.compare_digest(str(entry.get("token") or ""), str(token or "")):
+            raise HTTPException(status_code=404, detail="Gemini browser handoff was not found, has expired, or is not authorized.")
+        return entry
+
+
+@app.post("/api/gemini-web-handoffs")
+async def create_gemini_web_handoff(payload: GeminiWebHandoffRequest):
+    cleanup_gemini_web_handoffs()
+    if len(payload.references) > 8:
+        raise HTTPException(status_code=400, detail="A Gemini browser handoff can include at most 8 images.")
+    references = [gemini_web_handoff_local_reference(reference) for reference in payload.references]
+    if not references:
+        raise HTTPException(status_code=400, detail="Connect at least one local canvas image as a start frame, end frame, or reference image.")
+    handoff_id = f"gemini_web_{uuid.uuid4().hex}"
+    token = secrets.token_urlsafe(24)
+    now = time.time()
+    entry = {
+        "id": handoff_id, "token": token,
+        "title": str(payload.title or "Gemini video task").strip()[:120] or "Gemini video task",
+        "prompt": str(payload.prompt or "").strip(), "references": references,
+        "status": "created", "detail": "Waiting for the Chrome extension to populate Gemini.",
+        "created_at": now, "expires_at": now + GEMINI_WEB_HANDOFF_TTL_SECONDS, "updated_at": now,
+    }
+    with GEMINI_WEB_HANDOFF_LOCK:
+        GEMINI_WEB_HANDOFFS[handoff_id] = entry
+    return {"handoff_id": handoff_id, "token": token, "expires_in": GEMINI_WEB_HANDOFF_TTL_SECONDS, "reference_count": len(references)}
+
+
+@app.get("/api/gemini-web-handoffs/{handoff_id}")
+async def get_gemini_web_handoff_payload(handoff_id: str, token: str):
+    entry = get_gemini_web_handoff(handoff_id, token)
+    encoded_token = urllib.parse.quote(str(entry["token"]), safe="")
+    return {
+        "handoff_id": entry["id"], "title": entry["title"], "prompt": entry["prompt"],
+        "status": entry["status"], "detail": entry["detail"], "expires_at": entry["expires_at"],
+        "references": [{
+            "name": reference["name"], "role": reference["role"],
+            "download_path": f"/api/gemini-web-handoffs/{entry['id']}/assets/{index}?token={encoded_token}",
+        } for index, reference in enumerate(entry["references"])],
+    }
+
+
+@app.get("/api/gemini-web-handoffs/{handoff_id}/assets/{index}")
+async def get_gemini_web_handoff_asset(handoff_id: str, index: int, token: str):
+    entry = get_gemini_web_handoff(handoff_id, token)
+    if index < 0 or index >= len(entry["references"]):
+        raise HTTPException(status_code=404, detail="Gemini browser handoff reference does not exist.")
+    reference = entry["references"][index]
+    path = reference.get("path")
+    if not path or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Gemini browser handoff reference is no longer available.")
+    return FileResponse(path, media_type=reference.get("content_type") or "application/octet-stream", filename=reference.get("name") or "reference.png")
+
+
+@app.post("/api/gemini-web-handoffs/{handoff_id}/status")
+async def update_gemini_web_handoff_status(handoff_id: str, payload: GeminiWebHandoffStatusUpdate):
+    entry = get_gemini_web_handoff(handoff_id, payload.token)
+    status = str(payload.status or "").strip().lower()
+    if status not in {"preparing", "ready", "failed"}:
+        raise HTTPException(status_code=400, detail="Invalid Gemini browser handoff status.")
+    with GEMINI_WEB_HANDOFF_LOCK:
+        entry["status"] = status
+        entry["detail"] = str(payload.detail or "").strip()[:600]
+        entry["updated_at"] = time.time()
+    return {"ok": True, "status": status}
+
 
 @app.get("/api/conversations")
 async def conversations(request: Request, x_user_id: str = Header(default="")):
