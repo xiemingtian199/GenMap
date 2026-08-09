@@ -220,7 +220,9 @@ html[data-studio-scale="off"].studio-scale-managed .workspace {
 
 /* ===== Inline card create flow (on board) ===== */
 .ws-create-card { position:absolute; width:310px; border-radius:10px; background:var(--card-solid); border:1px solid var(--line-2); box-shadow:0 18px 44px var(--shadow-strong); padding:14px; display:flex; flex-direction:column; gap:12px; z-index:60; }
-.ws-create-title { font-size:13px; font-weight:850; color:var(--text); }
+.ws-create-card.dragging { cursor:grabbing; box-shadow:0 24px 54px var(--shadow-strong); }
+.ws-create-title { font-size:13px; font-weight:850; color:var(--text); cursor:grab; user-select:none; touch-action:none; }
+.ws-create-title:active { cursor:grabbing; }
 .ws-create-field { display:flex; flex-direction:column; gap:6px; min-width:0; }
 .ws-create-label { color:var(--muted); font-size:11px; font-weight:800; letter-spacing:.01em; }
 .ws-create-label b { color:#dc2626; font-size:12px; }

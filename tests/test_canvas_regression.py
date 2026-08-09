@@ -90,6 +90,17 @@ class CanvasWorkflowRegressionTests(unittest.TestCase):
 
         saved = self._save(canvas["id"], original_revision, title="saved-after-open")
         self.assertEqual(saved.status_code, 200, saved.text)
+
+    def test_canvas_save_is_atomic_and_leaves_no_partial_file(self):
+        canvas = self._create(title="atomic-save", kind="classic")
+        path = Path(main.canvas_path(canvas["id"]))
+        with mock.patch.object(main.os, "replace", wraps=main.os.replace) as replace:
+            response = self._save(canvas["id"], canvas["updated_at"], title="after-atomic-save")
+        self.assertEqual(response.status_code, 200, response.text)
+        replace.assert_called()
+        self.assertTrue(path.exists())
+        self.assertFalse(list(path.parent.glob(f"{canvas['id']}.*.tmp")))
+
     def test_conflict_rejects_stale_payload_without_overwriting_remote(self):
         canvas = self._create(title="base", kind="classic", workflow="saima-v1")
         stale_base = canvas["updated_at"]
@@ -184,17 +195,99 @@ class CanvasWorkflowRegressionTests(unittest.TestCase):
         self.assertEqual(opportunity["settings"]["workflow"], "product-opportunity-v1")
 
 
+    def test_unified_full_and_specialist_profiles_persist_without_splitting_editor(self):
+        full = self._create(title="full", kind="classic", workflow="full-canvas-v1", profile="full")
+        data = self._create(title="data", kind="classic", workflow="data-analysis-v1", profile="data")
+        video = self._create(title="video", kind="classic", workflow="video-replication-v1", profile="video-replication")
+        smart = self._create(title="smart", kind="smart", workflow="smart-media-v1", profile="smart")
+        self.assertEqual(full["kind"], "classic")
+        self.assertEqual(full["settings"], {"workflow": "full-canvas-v1", "canvas_profile": "full"})
+        # The board renders a newly created card before it reloads from disk.
+        # Keep these normalized response fields so a selected data canvas does
+        # not momentarily fall back to the full-canvas card/editor.
+        self.assertEqual(data["workflow"], "data-analysis-v1")
+        self.assertEqual(data["profile"], "data")
+        self.assertEqual(data["settings"]["canvas_profile"], "data")
+        self.assertEqual(video["settings"]["canvas_profile"], "video-replication")
+        self.assertEqual(smart["kind"], "smart")
+        self.assertEqual(smart["settings"]["canvas_profile"], "smart")
+        self.assertTrue(main.is_full_function_canvas_workflow("", "classic"))
+        self.assertTrue(main.is_full_function_canvas_workflow("product-opportunity-v1", "classic"))
+        self.assertTrue(main.is_full_function_canvas_workflow("full-canvas-v1", "classic"))
+        self.assertTrue(main.is_full_function_canvas_workflow("data-analysis-v1", "classic"))
+        self.assertTrue(main.is_full_function_canvas_workflow("video-replication-v1", "classic"))
+        self.assertFalse(main.is_full_function_canvas_workflow("smart-media-v1", "smart"))
+
 class CanvasCreateFlowStaticTests(unittest.TestCase):
     def test_create_form_collects_name_group_and_type_before_creating(self):
         source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas-list.js").read_text(encoding="utf-8")
         self.assertIn("所属分组", source)
         self.assertIn("画布类型", source)
-        self.assertIn("'product-opportunity'", source)
+        self.assertIn("full-canvas-v1", source)
+        self.assertIn("data-analysis-v1", source)
+        self.assertIn("video-replication-v1", source)
+        self.assertIn("profile: spec.profile || ''", source)
         self.assertIn("if(!name)", source)
-        self.assertIn("newSaimaCanvasBtn?.addEventListener('click', () => openCreateCard(boardCenterWorld(), 'product-opportunity'));", source)
+        self.assertIn("newCanvasBtn.addEventListener('click', () => openCreateCard(boardCenterWorld()));", source)
         self.assertNotIn("createSaimaCanvasOnBoard", source)
 
+    def test_video_breakdown_reference_lookup_handles_missing_source_node(self):
+        source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
+        self.assertIn("function llmInputImages(node){\n    if(!node) return [];", source)
+        self.assertIn(
+            "frameNode?.videoBreakdown?.productReference || (sourceNode ? videoAnalysisProductRefs(sourceNode)[0] : null)",
+            source,
+        )
+
+    def test_asset_library_video_kind_is_preserved_and_repaired_on_open(self):
+        source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
+        self.assertIn("function createImageCardFromUrl(url, point, name='image', declaredKind='')", source)
+        self.assertIn("['image','video','audio'].includes(declared)", source)
+        self.assertIn("repairCanvasMediaKindsFromAssetLibrary", source)
+        self.assertIn("node.mediaKind = kind;", source)
+        self.assertIn("payload.name || 'asset', payload.kind || ''", source)
+
+    def test_open_canvas_initializes_video_script_layout_migration_before_save_check(self):
+        source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
+        open_canvas = source.split("async function openCanvas(id){", 1)[1].split("function applyRemoteCanvasData", 1)[0]
+        declaration = "const videoScriptRewriteLayoutChanged = migrateLegacyVideoScriptRewriteLayouts();"
+        self.assertIn(declaration, open_canvas)
+        self.assertLess(
+            open_canvas.index(declaration),
+            open_canvas.index("videoScriptRewriteLayoutChanged || hermesOutputMaterialChanged"),
+        )
+
+    def test_new_card_is_selected_and_delete_button_removes_card_directly(self):
+        source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
+        self.assertIn(
+            "nodes.push(node);\n    selected.clear();\n    selected.add(node.id);\n    render();",
+            source,
+        )
+        delete_button = source.split("function deleteNodeFromButton(id, event){", 1)[1].split("function deleteConnection", 1)[0]
+        self.assertIn("deleteNode(id, event);", delete_button)
+        self.assertNotIn("clearNodeContentBeforeDelete(id)", delete_button)
+
+
+    def test_video_breakdown_materializes_first_frame_only_for_generation(self):
+        source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
+        self.assertIn("function seedanceVideoGenerationMode(node){ return 'first-frame'; }", source)
+        self.assertIn("function seedanceVideoShotAnalysisFrameUrls(node){", source)
+        self.assertIn("group.items=shotPlan ? [first.id,shotPlan.id,prompt.id] : [first.id,prompt.id];", source)
+        self.assertIn("nodes.push(group,first,...(shotPlan ? [shotPlan] : []),prompt);", source)
+        self.assertIn("[card?.first_id].forEach(frameId=>{", source)
+        self.assertIn("latest.cards.flatMap(card=>[card?.first_id]).filter(Boolean);", source)
+        self.assertIn("const requiresVideoFrames = isVideoAnalysis && (!isScriptRewrite || scriptPhase === 'analysis');", source)
+        self.assertIn("const preparedFrames = requiresVideoFrames ? seedanceVideoShotAnalysisFrameUrls(node) : [];", source)
+        self.assertNotIn("nodes.push(group,first,prompt,last);", source)
+        self.assertIn("FINAL GENERATION MODE: first-frame I2V only.", main.SEEDANCE_VIDEO_BREAKDOWN_JSON_SYSTEM_PROMPT)
 
 
 if __name__ == "__main__":
+    def test_unified_canvas_chrome_does_not_redefine_header_renderer(self):
+        source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
+        self.assertIn("FULL_FUNCTION_CANVAS_WORKFLOWS", source)
+        self.assertIn("canvasWorkspaceProfile", source)
+        self.assertIn("const workspaceHeading=sidebar.querySelector", source)
+        self.assertNotIn("renderOpportunityWorkbenchHeaderBase", source)
+
     unittest.main()

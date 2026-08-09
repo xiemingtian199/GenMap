@@ -27,6 +27,7 @@ data/storage_settings.json
 data/*.stdout.log
 data/*.stderr.log
 data/hermes_agent_runs/
+data/recovery_backups/
 
 # Hermes Agent creates its runtime and its private state locally after install.
 hermes-agent/.venv/
@@ -42,6 +43,11 @@ __pycache__/
 **/__pycache__/
 *.py[cod]
 __runtime_portability_check/
+
+# Local browser diagnostics and test scratch space.
+.tmp-chrome-cdp/
+.tmp-chrome-debug/
+tests/fixtures/video_segmentation/tmp*/
 
 # OS/editor noise.
 .DS_Store

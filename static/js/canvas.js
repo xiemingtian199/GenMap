@@ -206,11 +206,13 @@ function applyLanguage(lang){
 async function refreshCanvasConfigFromSettings(){
     await loadConfig();
     pruneMissingComfyWorkflows();
+    let nodeConfigChanged = false;
     (nodes || []).forEach(node => {
-        sanitizeImageNodeProviderModel(node);
+        nodeConfigChanged = sanitizeImageNodeProviderModel(node) || nodeConfigChanged;
         sanitizeVideoNodeProviderModel(node);
     });
     if(typeof render === 'function') render();
+    if(nodeConfigChanged && canvas) scheduleSave();
 }
 window.addEventListener('message', event => {
     if(event.origin && event.origin !== location.origin) return;
@@ -346,8 +348,33 @@ function isSaimaNode(node){
 function isSaimaWorkflow(){
     return String(canvas?.settings?.workflow || '') === 'saima-v1';
 }
+const FULL_FUNCTION_CANVAS_WORKFLOWS=new Set(['product-opportunity-v1','full-canvas-v1','data-analysis-v1','video-replication-v1']);
+function canvasWorkspaceProfile(target=canvas){
+    const settings=target?.settings || {};
+    const explicit=String(settings.canvas_profile || target?.profile || '').trim().toLowerCase();
+    const workflow=String(settings.workflow || '').trim();
+    if(explicit==='smart' || target?.kind==='smart' || workflow==='smart-media-v1') return 'smart';
+    if(['full','data','video-replication'].includes(explicit)) return explicit;
+    if(workflow==='data-analysis-v1') return 'data';
+    if(workflow==='video-replication-v1') return 'video-replication';
+    return 'full';
+}
+function isDataCanvas(target=canvas){ return canvasWorkspaceProfile(target) === 'data'; }
+function supportsVideoScriptRewrite(target=canvas){ return ['full','video-replication'].includes(canvasWorkspaceProfile(target)); }
+function canvasWorkspaceLabel(target=canvas){
+    const labels={
+        full:'\u5168\u529f\u80fd\u5de5\u4f5c\u53f0',
+        data:'\u6570\u636e\u5206\u6790\u5de5\u4f5c\u53f0',
+        'video-replication':'\u89c6\u9891\u590d\u523b\u5de5\u4f5c\u53f0',
+        smart:'\u667a\u80fd\u753b\u5e03'
+    };
+    return labels[canvasWorkspaceProfile(target)] || labels.full;
+}
 function isProductOpportunityWorkflow(){
-    return String(canvas?.settings?.workflow || '') === 'product-opportunity-v1';
+    if(!canvas) return false;
+    if(['smart','data'].includes(canvasWorkspaceProfile(canvas))) return false;
+    const workflow=String(canvas?.settings?.workflow || '').trim();
+    return !workflow || FULL_FUNCTION_CANVAS_WORKFLOWS.has(workflow);
 }
 function isOpportunityNode(node){
     return node?.type === 'opportunity-card';
@@ -362,10 +389,16 @@ function opportunityCanvasCardRole(node){
     if(kind === 'asset_group' || ['group','promptGroup'].includes(node.type)) return 'bundle';
     return 'node';
 }
-function opportunityCanvasNodeIsRunning(node){
+function canvasNodeIsRunning(node){
     const status=String(node?.status || '').toLowerCase();
     const runStatus=String(node?.runStatus || '').toLowerCase();
-    return Boolean(node?.running) || ['running','queued'].includes(status) || ['running','queued'].includes(runStatus);
+    if(Boolean(node?.running) || ['running','queued'].includes(status) || ['running','queued'].includes(runStatus)) return true;
+    if(node?.type === 'output') return Array.isArray(node?._pending) && node._pending.some(item=>!item?.failed);
+    const nodeId=String(node?.id || '');
+    return Boolean(nodeId) && (nodes || []).some(candidate=>candidate?.type === 'output' && (candidate._pending || []).some(item=>!item?.failed && String(item?.run?.node?.id || '') === nodeId));
+}
+function opportunityCanvasNodeIsRunning(node){
+    return canvasNodeIsRunning(node);
 }
 function applyOpportunityCardRole(element,node){
     const role=opportunityCanvasCardRole(node);
@@ -453,7 +486,7 @@ function isOpportunitySemanticPair(from, to){
     if(!from || !to || !isProductOpportunityWorkflow()) return false;
     if(isOpportunityNode(from) && isOpportunityNode(to)) return true;
     const sourceAllowed = isOpportunityNode(from) || isSaimaNode(from) || ['group','promptGroup','image','prompt','output'].includes(from.type);
-    const targetAllowed = isOpportunityNode(to) || ['generator','output'].includes(to.type);
+    const targetAllowed = isOpportunityNode(to) || ['generator','output'].includes(to.type) || isSeedanceVideoAnalysisNode(to);
     return sourceAllowed && targetAllowed;
 }
 function opportunityDefaultRelationForNodes(from, to){
@@ -480,7 +513,7 @@ function opportunityDefaultRelationForNodes(from, to){
     return 'derives';
 }
 function opportunityRelationLabel(relation){
-    return ({analysis_input:'分析输入',result_reference:'输出素材引用',workflow_input:'工作流输入',workflow_output:'工作流输出',group_member:'归入素材组',produces:'输出素材',evidence:'证据补充',supports:'支持假设',derives:'结论推导',visual_reference:'视觉参考',image_reference:'参考图输入',prompt_input:'提示词输入',generator_input:'生图输入',creates:'创建任务',materializes:'生成链路',iteration:'版本迭代',requires:'前置依赖'})[String(relation || '')] || String(relation || '结论推导');
+    return ({analysis_input:'分析输入',result_reference:'输出素材引用',workflow_input:'工作流输入',workflow_output:'工作流输出',group_member:'归入素材组',produces:'输出素材',evidence:'证据补充',supports:'支持假设',derives:'结论推导',visual_reference:'视觉参考',image_reference:'参考图输入',prompt_input:'提示词输入',generator_input:'生图输入',creates:'创建任务',materializes:'生成链路',iteration:'版本迭代',followup:'追问分析',requires:'前置依赖'})[String(relation || '')] || String(relation || '结论推导');
 }
 function isSaimaManualWorkflow(){
     return Boolean(isSaimaWorkflow() && (canvas?.settings?.saimaManualMode === true || canvas?.settings?.interactionMode === 'manual-wiring'));
@@ -588,7 +621,8 @@ const CANVAS_TOOL_CARD_MIME = 'application/x-canvas-tool-card';
 let canvasToolbarCardDrag = null;
 let canvasToolbarCardClickSuppressUntil = 0;
 const CANVAS_TOOLBAR_LAYOUT_STORAGE_KEY = 'canvas_toolbar_layout_v1';
-const CANVAS_TOOLBAR_GENERIC_TOOL_IDS = ['image','prompt','loop','llm','hermes-agent','generator','msgen','video','gemini-web-video','rh','comfy','ltxDirector','output','group'];
+const CANVAS_TOOLBAR_GENERIC_TOOL_IDS = ['image','prompt','loop','llm','hermes-agent','generator','gemini-image','msgen','video','gemini-web-video','rh','comfy','ltxDirector','output','group'];
+const CANVAS_TOOLBAR_DATA_TOOL_IDS = ['data-import','hermes-agent','data-hermes-jd','data-hermes-tmall','data-hermes-xiaohongshu','output','group'];
 const CANVAS_TOOLBAR_OPPORTUNITY_TOOL_IDS = ['opportunity-text'];
 const canvasToolbarToolRegistry = new Map();
 let selected = new Set();
@@ -964,11 +998,56 @@ function providerImageModels(providerId){
     return uniqueModels(provider?.image_models || []);
 }
 function sanitizeImageNodeProviderModel(node){
-    if(!node || node.type !== 'generator') return;
+    if(!node || node.type !== 'generator') return false;
+    // Keep the dedicated Gemini node out of the generic provider fallback.
+    // A transient settings refresh must not silently reroute it to another image API.
+    if(node.geminiCliImageNode){
+        const config = geminiCliImageProviderConfig();
+        const previousProvider = node.apiProvider;
+        const previousModel = node.model;
+        const previousResolution = node.resolution;
+        if(!config.error){
+            node.apiProvider = config.provider;
+            node.model = config.model;
+            if(node.resolution !== 'custom') node.resolution = defaultApiImageResolution(config.model);
+        } else {
+            // Preserve node identity until the Gemini configuration is available again.
+            node.apiProvider = node.apiProvider || 'gemini-cli';
+            node.model = node.model || 'auto';
+        }
+        return previousProvider !== node.apiProvider || previousModel !== node.model || previousResolution !== node.resolution;
+    }
+    const previousProvider = node.apiProvider;
+    const previousModel = node.model;
     node.apiProvider = resolveImageProviderId(node.apiProvider || '');
     const models = providerImageModels(node.apiProvider);
     if(!models.length) node.model = '';
     else if(!models.includes(resolveImageModel(node.model))) node.model = models[0] || '';
+    return previousProvider !== node.apiProvider || previousModel !== node.model;
+}
+function geminiCliImageProviderConfig(){
+    const provider = (apiProviders.length ? apiProviders : []).find(item => {
+        const id = String(item?.id || '').trim().toLowerCase();
+        const protocol = String(item?.protocol || '').trim().toLowerCase();
+        return item?.enabled !== false && (id === 'gemini-cli' || protocol === 'gemini-cli') && (item?.image_models || []).length;
+    });
+    if(!provider) return {provider:'', model:'', error:'Gemini CLI 未配置可用的生图模型。请在 API 设置中启用 Antigravity CLI（gemini-cli）并拉取模型。'};
+    const models = providerImageModels(provider.id);
+    const model = models.find(item => String(item || '').trim().toLowerCase() === 'auto') || models[0] || '';
+    if(!model) return {provider:'', model:'', error:'Gemini CLI 未配置可用的生图模型。请在 API 设置中拉取模型后再试。'};
+    return {provider:provider.id, model, error:''};
+}
+function enforceGeminiCliImageNodeConfig(node){
+    const config = geminiCliImageProviderConfig();
+    const previousProvider = node?.apiProvider;
+    const previousModel = node?.model;
+    const previousResolution = node?.resolution;
+    if(node?.geminiCliImageNode && !config.error){
+        node.apiProvider = config.provider;
+        node.model = config.model;
+        if(node.resolution !== 'custom') node.resolution = defaultApiImageResolution(config.model);
+    }
+    return {...config, changed:Boolean(node?.geminiCliImageNode) && (previousProvider !== node.apiProvider || previousModel !== node.model || previousResolution !== node.resolution)};
 }
 function videoApiProviders(){
     const providers = (apiProviders.length ? apiProviders : defaultApiProviders())
@@ -2543,6 +2622,11 @@ function mergeClassicMediaList(localItems=[], remoteItems=[]){
     return output;
 }
 function mergeClassicNode(localNode, remoteNode){
+    if(String(localNode?.type || '') !== String(remoteNode?.type || '')){
+        // Node IDs are immutable. A stale remote payload must not morph a live card into another card type.
+        console.warn('[canvas] ignored conflicting node type during merge', localNode?.id, localNode?.type, remoteNode?.type);
+        return {...localNode};
+    }
     const localTime=classicNodeMutationTime(localNode);
     const remoteTime=classicNodeMutationTime(remoteNode);
     // A tie means the current page has unsaved user intent, so preserve it.
@@ -2574,11 +2658,17 @@ function mergeClassicNodeLists(localNodes=[], remoteNodes=[]){
     }).filter(Boolean);
 }
 function classicConnectionKey(connection={}){
-    return [connection.from, connection.to, connection.channel || '', connection.relation || '', connection.kind || '', connection.sourcePort || '', connection.targetPort || ''].join('|');
+    // The canvas has no independently addressable multi-port edges. Treating an
+    // execution edge and a semantic edge between the same two cards as different
+    // records makes conflict merge render duplicate dashed lines and can leave a
+    // generator looking at an outdated input list.
+    return [connection.from, connection.to].join('|');
 }
 function mergeClassicConnections(localConnections=[], remoteConnections=[], nodeIds=new Set()){
     const merged=[];const seen=new Set();
-    [...(remoteConnections || []), ...(localConnections || [])].forEach(connection=>{
+    // Local edits are the newest intent when resolving a save conflict. Keep the
+    // local edge first, then add only genuinely new remote edges.
+    [...(localConnections || []), ...(remoteConnections || [])].forEach(connection=>{
         if(!connection || !nodeIds.has(connection.from) || !nodeIds.has(connection.to)) return;
         const key=classicConnectionKey(connection);
         if(seen.has(key)) return;
@@ -3133,6 +3223,7 @@ async function createCanvas(){
         canvas.settings = canvas.settings || {};
         const hermesProfileMigrationChanged = migrateLegacyHermesProfiles();
         const groupMaterialMembershipChanged = reconcileMaterialGroupMembership();
+        const videoScriptRewriteLayoutChanged = migrateLegacyVideoScriptRewriteLayouts();
         const hermesOutputMaterialChanged = ensureHermesOutputMaterialCards();
         const opportunityImageAssetsChanged = migrateOpportunityImageAssets();
         const opportunityOutputConnectionsChanged = ensureOpportunityOutputMaterialConnections();
@@ -3142,6 +3233,7 @@ async function createCanvas(){
         canvas.viewport = {...viewport};
         resetTransientRunState(nodes);
         sanitizeConnections();
+        syncGeneratorInputs();
         selected.clear();
         setCanvasMode(true);
         render();
@@ -3292,8 +3384,14 @@ async function openCanvas(id){
         nodes = canvas.nodes || [];
         connections = canvas.connections || [];
         canvas.settings = canvas.settings || {};
+        const canvasAssetMediaKindsChanged = await repairCanvasMediaKindsFromAssetLibrary();
         const hermesProfileMigrationChanged = migrateLegacyHermesProfiles();
         const groupMaterialMembershipChanged = reconcileMaterialGroupMembership();
+        // Keep the same legacy-layout migration contract used by first-load.
+        // Without this initialization, opening a classic canvas (including a
+        // data canvas) reaches the save condition below with an undeclared
+        // variable and aborts the whole editor initialization.
+        const videoScriptRewriteLayoutChanged = migrateLegacyVideoScriptRewriteLayouts();
         const hermesOutputMaterialChanged = ensureHermesOutputMaterialCards();
         const opportunityImageAssetsChanged = migrateOpportunityImageAssets();
         const opportunityOutputConnectionsChanged = ensureOpportunityOutputMaterialConnections();
@@ -3306,6 +3404,7 @@ async function openCanvas(id){
         resetTransientRunState(nodes);
         const recoveredOpportunityRuns = recoverInterruptedOpportunityProcessorRuns(nodes);
         sanitizeConnections();
+        syncGeneratorInputs();
         pruneMissingComfyWorkflows();
         await refreshMissingCanvasAssets();
         selected.clear();
@@ -3314,7 +3413,7 @@ async function openCanvas(id){
         render();
         resumeCanvasImageTasks();
         resumeSaimaGenerationRuns();
-        if(saimaTemplateChanged || opportunityImageAssetsChanged || opportunityOutputConnectionsChanged || opportunityModelBindingsChanged || recoveredOpportunityRuns || groupMaterialMembershipChanged || hermesOutputMaterialChanged || hermesProfileMigrationChanged) scheduleSave();
+        if(saimaTemplateChanged || opportunityImageAssetsChanged || opportunityOutputConnectionsChanged || opportunityModelBindingsChanged || recoveredOpportunityRuns || groupMaterialMembershipChanged || videoScriptRewriteLayoutChanged || hermesOutputMaterialChanged || hermesProfileMigrationChanged || canvasAssetMediaKindsChanged) scheduleSave();
         startCanvasRemotePolling();
         setStatus('Ready');
     } catch(e) {
@@ -3361,6 +3460,7 @@ function applyRemoteCanvasData(remote){
         localCanvasDirty = false;
         resetTransientRunState(nodes);
         sanitizeConnections();
+        syncGeneratorInputs();
         pruneMissingComfyWorkflows();
         refreshMissingCanvasAssets().then(() => render());
         selected = new Set([...localSelectedIds].filter(id => nodes.some(node => node.id === id)));
@@ -3776,7 +3876,13 @@ function canvasListUrlForProject(projectId){
 
 function addNode(node){
     if(!ensureCanvas()) return;
+    // Creation via the unified selector must not leave an active selection layer
+    // covering the newly created card. Make the new card the only selection so
+    // one Delete press always acts on the card the user just created.
+    document.getElementById('opportunityNodeSelector')?.remove();
     nodes.push(node);
+    selected.clear();
+    selected.add(node.id);
     render();
     scheduleSave();
     return node;
@@ -3823,6 +3929,21 @@ function pickMediaForNode(nodeId){
     };
     input.click();
 }
+const DATA_HERMES_PRESETS = {
+    general:{title:'Hermes 数据分析员', task:'基于接入的表格、文档和图片佐证，先核对数据口径与质量，再输出数据概览、关键变化、问题定位、可执行建议和可追溯图表。没有可靠数值时明确说明，不编造数据。'},
+    jd:{title:'京东日常数据分析', task:'分析接入的京东店铺、商品、流量、转化、推广或评论数据。核对周期、口径和样本后，输出趋势、异常、核心原因、商品或活动优化建议，并用可追溯图表呈现。'},
+    tmall:{title:'天猫日常数据分析', task:'分析接入的天猫店铺、商品、流量、转化、推广或人群数据。核对周期、口径和样本后，输出趋势、异常、核心原因、商品或活动优化建议，并用可追溯图表呈现。'},
+    xiaohongshu:{title:'小红书日常数据分析', task:'分析接入的小红书内容、投放、互动、种草或转化数据。核对周期、口径和样本后，输出内容表现、变化原因、选题和投放优化建议，并用可追溯图表呈现。'}
+};
+function addDataHermesNode(point, preset='general'){
+    const p = point || defaultPoint(110, 10);
+    const config = DATA_HERMES_PRESETS[preset] || DATA_HERMES_PRESETS.general;
+    return addNode({
+        id:uid('hermes'), type:'hermes-agent', x:p.x, y:p.y, w:420,
+        title:config.title, hermesProfile:'dataops', hermesDataPreset:preset,
+        hermesTask:config.task, hermesResult:null, hermesTaskId:'', running:false
+    });
+}
 function addLLMNode(point){
     const p = point || defaultPoint(80, 0);
     const providerId = chatApiProviders()[0]?.id || 'comfly';
@@ -3844,11 +3965,50 @@ function addLLMNode(point){
     });
 }
 function addHermesAgentNode(point){
+    if(isDataCanvas()) return addDataHermesNode(point, 'general');
     const p = point || defaultPoint(110, 10);
     return addNode({id:uid('hermes'), type:'hermes-agent', x:p.x, y:p.y, w:390, hermesProfile:'productops', hermesTask:'Complete the connected product information and provide audience, need, scenario, selling-point, SKU, pricing and listing-readiness recommendations in Chinese.', hermesResult:null, hermesTaskId:'', running:false});
 }
 function isVideoBreakdownNode(node){
     return node?.type === 'llm' && node.llmPreset === 'seedance_video_breakdown';
+}
+function isVideoScriptRewriteNode(node){
+    return node?.type === 'llm' && node.llmPreset === 'seedance_video_script_rewrite';
+}
+function isSeedanceVideoAnalysisNode(node){
+    return isVideoBreakdownNode(node) || isVideoScriptRewriteNode(node);
+}
+function videoScriptPhase(node, requested=''){
+    if(!isVideoScriptRewriteNode(node)) return '';
+    if(requested === 'analysis' || requested === 'rewrite') return requested;
+    return node?.videoScriptAnalysis ? 'rewrite' : 'analysis';
+}
+function videoScriptAnalysisContext(node){
+    const source=node?.videoScriptAnalysis || {};
+    const compact=value=>String(value || '').replace(/\s+/g,' ').trim().slice(0,260);
+    return {
+        summary:compact(source.summary),
+        evidence_boundary:compact(source.evidence_boundary),
+        source_script:compact(source.source_script),
+        scenes:(source.scenes || []).slice(0,16).map((scene,index)=>({
+            scene_id:compact(scene?.scene_id) || `S${index+1}`,
+            scene_name:compact(scene?.scene_name),
+            narrative_function:compact(scene?.narrative_function),
+            location_time:compact(scene?.location_time),
+            visual_anchor:compact(scene?.visual_anchor)
+        })),
+        shots:(source.shots || []).slice(0,48).map((shot,index)=>({
+            shot_id:compact(shot?.shot_id) || `V01-S${index+1}`,
+            scene_id:compact(shot?.scene_id),
+            observed_action:compact(shot?.observed_action),
+            purpose:compact(shot?.purpose),
+            start_state:compact(shot?.start_state),
+            end_state:compact(shot?.end_state),
+            continuity_lock:compact(shot?.continuity_lock),
+            shot_contract:Object.fromEntries(Object.entries(shot?.shot_contract || {}).map(([key,value])=>[key,compact(value)]))
+        })),
+        manual_review:(source.manual_review || []).slice(0,24).map(compact).filter(Boolean)
+    };
 }
 function videoAnalysisDirectRefs(node){
     const seen = new Set();
@@ -3859,6 +4019,47 @@ function videoAnalysisDirectRefs(node){
         return true;
     }).map(item => typeof item === 'string' ? {url:item, name:outputImageName(item) || 'video'} : item);
 }
+function videoAnalysisDirectProductRefs(node){
+    const seen=new Set();
+    return (node?.analysisProductImages || []).filter(item=>{
+        const url=typeof item === 'string' ? item : item?.url;
+        if(!url || seen.has(url)) return false;
+        seen.add(url);
+        return true;
+    }).map(item=>typeof item === 'string' ? {url:item,name:outputImageName(item) || 'product'} : item);
+}
+function videoAnalysisDirectCharacterRefs(node){
+    const seen=new Set();
+    return (node?.analysisCharacterImages || []).filter(item=>{
+        const url=typeof item === 'string' ? item : item?.url;
+        if(!url || seen.has(url)) return false;
+        seen.add(url);
+        return true;
+    }).map(item=>typeof item === 'string' ? {url:item,name:outputImageName(item) || 'character'} : item);
+}
+function videoAnalysisProductRefs(node){
+    const seen=new Set();
+    const refs=[];
+    const append=item=>{
+        const url=String(typeof item === 'string' ? item : item?.url || '').trim();
+        if(!url || seen.has(url)) return;
+        seen.add(url);
+        refs.push({url,name:String(typeof item === 'string' ? outputImageName(url) || 'product' : item?.name || outputImageName(url) || 'product')});
+    };
+    videoAnalysisDirectProductRefs(node).forEach(append);
+    (llmInputImages(node) || []).forEach(url=>append({url,name:outputImageName(url) || 'product'}));
+    return refs.slice(0,1);
+}
+function videoAnalysisProductUrls(node){ return videoAnalysisProductRefs(node).map(item=>item.url).filter(Boolean); }
+function videoAnalysisCharacterRefs(node){
+    return videoAnalysisDirectCharacterRefs(node).map(item=>({
+        url:String(item?.url || '').trim(),
+        name:String(item?.name || outputImageName(item?.url) || 'character')
+    })).filter(item=>item.url).slice(0,1);
+}
+function videoAnalysisCharacterUrls(node){ return videoAnalysisCharacterRefs(node).map(item=>item.url).filter(Boolean); }
+function videoAnalysisReplacementRefs(node){ return [...videoAnalysisProductRefs(node), ...videoAnalysisCharacterRefs(node)]; }
+
 function videoAnalysisVideoUrls(node){
     const urls = [...llmInputVideos(node), ...videoAnalysisDirectRefs(node).map(item => item.url)];
     return [...new Set(urls.filter(Boolean))];
@@ -3899,25 +4100,1086 @@ function removeVideoAnalysisVideo(nodeId, index){
     render();
     scheduleSave();
 }
+
+
+function uploadProductImageForVideoAnalysis(nodeId){
+    const input=document.createElement('input');
+    input.type='file';
+    input.accept='image/*,.png,.jpg,.jpeg,.webp';
+    input.onchange=async()=>{
+        const file=Array.from(input.files || []).find(item=>mediaKindForUpload(item)==='image');
+        if(!file) return;
+        const form=new FormData();
+        form.append('files',file);
+        try{
+            const res=await fetch('/api/ai/upload',{method:'POST',body:form});
+            if(!res.ok) throw new Error(await responseErrorMessage(res,'\u6211\u54c1\u4ea7\u54c1\u56fe\u4e0a\u4f20\u5931\u8d25'));
+            const data=await res.json();
+            const node=nodes.find(item=>item.id===nodeId);
+            if(!node) return;
+            const product=(data.files || []).find(item=>item?.url && item.kind==='image');
+            if(!product) throw new Error('\u6ca1\u6709\u8bc6\u522b\u5230\u53ef\u7528\u7684\u6211\u54c1\u4ea7\u54c1\u56fe');
+            node.analysisProductImages=[{url:product.url,name:product.name || 'product'}];
+            render();
+            scheduleSave();
+        }catch(err){
+            alert(err.message || '\u6211\u54c1\u4ea7\u54c1\u56fe\u4e0a\u4f20\u5931\u8d25');
+        }
+    };
+    input.click();
+}
+function removeVideoAnalysisProductImage(nodeId){
+    const node=nodes.find(item=>item.id===nodeId);
+    if(!node) return;
+    node.analysisProductImages=[];
+    render();
+    scheduleSave();
+}
+function uploadCharacterImageForVideoAnalysis(nodeId){
+    const input=document.createElement('input');
+    input.type='file';
+    input.accept='image/*,.png,.jpg,.jpeg,.webp';
+    input.onchange=async()=>{
+        const file=Array.from(input.files || []).find(item=>mediaKindForUpload(item)==='image');
+        if(!file) return;
+        const form=new FormData();
+        form.append('files',file);
+        try{
+            const res=await fetch('/api/ai/upload',{method:'POST',body:form});
+            if(!res.ok) throw new Error(await responseErrorMessage(res,'\u4eba\u7269\u53c2\u8003\u56fe\u4e0a\u4f20\u5931\u8d25'));
+            const data=await res.json();
+            const node=nodes.find(item=>item.id===nodeId);
+            if(!node) return;
+            const character=(data.files || []).find(item=>item?.url && item.kind==='image');
+            if(!character) throw new Error('\u6ca1\u6709\u8bc6\u522b\u5230\u53ef\u7528\u7684\u4eba\u7269\u53c2\u8003\u56fe');
+            node.analysisCharacterImages=[{url:character.url,name:character.name || 'character'}];
+            render();
+            scheduleSave();
+        }catch(err){
+            alert(err.message || '\u4eba\u7269\u53c2\u8003\u56fe\u4e0a\u4f20\u5931\u8d25');
+        }
+    };
+    input.click();
+}
+function removeVideoAnalysisCharacterImage(nodeId){
+    const node=nodes.find(item=>item.id===nodeId);
+    if(!node) return;
+    node.analysisCharacterImages=[];
+    render();
+    scheduleSave();
+}
+function videoAnalysisCharacterPanelHtml(directCharacters, characterRefs){
+    return `<div style="margin:-1px 0 8px;padding:8px 10px;border:1px solid rgba(124,58,237,.22);border-radius:10px;background:rgba(124,58,237,.045);font-size:10.5px;line-height:1.45"><div style="font-weight:800;color:#6d28d9">\u4eba\u7269\u53c2\u8003\u56fe\uff08\u53ef\u9009\uff09</div><div style="color:#64748b;margin-top:2px">\u53ea\u4f5c\u4e3a\u4eba\u7269\u8eab\u4efd\u53c2\u8003\uff1b\u539f\u89c6\u9891\u9996\u5c3e\u5e27\u4ecd\u53ea\u4fdd\u7559\u59ff\u6001\u3001\u52a8\u4f5c\u3001\u673a\u4f4d\u548c\u573a\u666f\u3002\u5728\u66ff\u6362\u4efb\u52a1\u4e2d\uff0c\u4f7f\u7528\u8be5\u4eba\u7269\u66ff\u6362\u539f\u89c6\u9891\u4e2d\u7684\u53ef\u8bc6\u522b\u4eba\u7269\u3002</div><div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:6px">${directCharacters.length ? directCharacters.map(item=>`<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 6px;border-radius:6px;background:#fff;color:#334155"><img src="${escapeAttr(item.url)}" alt="" style="width:22px;height:22px;border-radius:4px;object-fit:cover;border:1px solid #e2e8f0"><span style="max-width:135px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.name || 'character')}</span><button type="button" data-analysis-character-remove title="\u79fb\u9664" style="border:0;background:transparent;padding:0;color:#94a3b8;cursor:pointer">\u00d7</button></span>`).join('') : '<span style="color:#94a3b8">\u5c1a\u672a\u8bbe\u7f6e\u4eba\u7269\u53c2\u8003\u56fe</span>'}${!directCharacters.length && characterRefs.length ? '<span style="color:#7c3aed">\u5df2\u8bbe\u7f6e 1 \u5f20\u4eba\u7269\u53c2\u8003\u56fe</span>' : ''}<button class="secondary-btn" type="button" data-analysis-character-upload style="height:27px;margin-left:auto;font-size:10.5px">\u9009\u62e9\u4eba\u7269\u53c2\u8003\u56fe</button></div></div>`;
+}
+
+function videoAnalysisLibraryImageGroups(){
+    const groups=[];
+    for(const library of canvasAssetSourceLibraries()){
+        for(const category of library?.categories || []){
+            const seen=new Set();
+            const items=[];
+            for(const item of category?.items || []){
+                const url=String(item?.url || '').trim();
+                if(!url || canvasAssetItemKind(item)!=='image' || seen.has(url)) continue;
+                seen.add(url);
+                items.push({url,name:String(item?.name || outputImageName(url) || '图片'),thumbnail:String(item?.thumbnail || url),libraryId:String(library?.id || ''),libraryName:String(library?.name || '素材库'),categoryId:String(category?.id || ''),categoryName:String(category?.name || '未分组')});
+            }
+            if(items.length){
+                groups.push({key:canvasAssetTargetKey(library?.id || '',category?.id || ''),libraryId:String(library?.id || ''),libraryName:String(library?.name || '素材库'),categoryId:String(category?.id || ''),categoryName:String(category?.name || '未分组'),items});
+            }
+        }
+    }
+    return groups.sort((a,b)=>a.libraryName.localeCompare(b.libraryName,'zh-CN') || a.categoryName.localeCompare(b.categoryName,'zh-CN'));
+}
+async function openVideoAnalysisReferenceLibraryPicker(nodeId, role){
+    if(!nodes.some(item=>item.id===nodeId)) return;
+    try{
+        await loadCanvasAssetLibrary({renderPanel:false});
+        await loadCanvasGeneratedImageLibrary();
+    }catch(error){
+        showErrorModal(error?.message || String(error),'加载资源库失败');
+        return;
+    }
+    const product=role==='product';
+    const title=product ? '我品产品图' : '人物参考图';
+    const groups=videoAnalysisLibraryImageGroups();
+    document.querySelector('[data-video-reference-picker]')?.remove();
+    const modal=document.createElement('div');
+    modal.dataset.videoReferencePicker='true';
+    modal.style.cssText='position:fixed;inset:0;z-index:10160;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(15,23,42,.48);backdrop-filter:blur(8px)';
+    modal.innerHTML=`<section role="dialog" aria-modal="true" aria-label="${title}" style="width:min(980px,calc(100vw - 40px));height:min(700px,calc(100vh - 40px));display:flex;flex-direction:column;min-height:0;overflow:hidden;border:1px solid var(--line,#dbe4ee);border-radius:18px;background:var(--card-solid,#fff);color:var(--text,#0f172a);box-shadow:0 28px 80px rgba(15,23,42,.3)"><header style="display:flex;align-items:flex-start;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line,#e2e8f0)"><div style="min-width:0;flex:1"><strong style="display:block;font-size:15px">从资源库选择${title}</strong><span style="display:block;margin-top:3px;color:var(--muted,#64748b);font-size:11px">先选择素材分组，再查看组内缩略图。${product ? '产品图只作为我品产品身份参考。' : '请选择一张清晰的单人图作为人物身份参考。'}</span></div><button type="button" data-video-reference-close aria-label="关闭" style="width:32px;height:32px;border:1px solid var(--line,#cbd5e1);border-radius:9px;background:var(--soft,#f8fafc);color:var(--text,#334155);font-size:18px;cursor:pointer">×</button></header><div data-video-reference-controls style="display:flex;align-items:center;gap:8px;padding:12px 18px;border-bottom:1px solid var(--line,#e2e8f0)"></div><main data-video-reference-content style="flex:1;min-height:0;overflow:auto;padding:16px 18px"></main><footer data-video-reference-summary style="padding:10px 18px;border-top:1px solid var(--line,#e2e8f0);color:var(--muted,#64748b);font-size:11px"></footer></section>`;
+    document.body.appendChild(modal);
+    const close=()=>modal.remove();
+    const controls=modal.querySelector('[data-video-reference-controls]');
+    const content=modal.querySelector('[data-video-reference-content]');
+    const summary=modal.querySelector('[data-video-reference-summary]');
+    let activeGroupKey='';
+    let visibleCount=72;
+    let query='';
+    const activeGroup=()=>groups.find(group=>group.key===activeGroupKey) || null;
+    const choose=item=>{
+        const target=nodes.find(entry=>entry.id===nodeId);
+        if(!item || !target) return;
+        const ref={url:item.url,name:item.name,source:'asset-library',libraryId:item.libraryId,categoryId:item.categoryId};
+        if(product) target.analysisProductImages=[ref]; else target.analysisCharacterImages=[ref];
+        close();
+        render();
+        scheduleSave();
+        setStatus(`已选择${title}：${item.name}`);
+    };
+    const renderDirectory=()=>{
+        const term=query.trim().toLowerCase();
+        const shown=groups.filter(group=>!term || `${group.libraryName} ${group.categoryName}`.toLowerCase().includes(term));
+        content.innerHTML=`<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px">${shown.length ? shown.map(group=>`<button type="button" data-video-reference-group="${escapeAttr(group.key)}" style="display:flex;align-items:center;gap:10px;min-height:86px;padding:10px;border:1px solid var(--line,#dbe4ee);border-radius:12px;background:var(--card-solid,#fff);color:var(--text,#0f172a);text-align:left;cursor:pointer"><img src="${escapeAttr(group.items[0]?.thumbnail || '')}" alt="" loading="lazy" style="width:54px;height:54px;flex:0 0 auto;border-radius:8px;object-fit:cover;background:var(--soft,#f1f5f9)"><span style="min-width:0;flex:1"><strong style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px">${escapeHtml(group.categoryName)}</strong><small style="display:block;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted,#64748b);font-size:10px">${escapeHtml(group.libraryName)}</small><b style="display:inline-block;margin-top:6px;padding:2px 6px;border-radius:999px;background:rgba(37,99,235,.08);color:#1d4ed8;font-size:10px">${group.items.length} 张图片</b></span></button>`).join('') : '<div style="min-height:180px;display:flex;align-items:center;justify-content:center;border:1px dashed var(--line,#cbd5e1);border-radius:12px;color:var(--muted,#64748b);font-size:12px;font-weight:700">没有匹配的素材分组</div>'}</div>`;
+        content.querySelectorAll('[data-video-reference-group]').forEach(button=>{
+            button.onclick=()=>{ activeGroupKey=button.dataset.videoReferenceGroup || ''; visibleCount=72; query=''; renderPicker(); };
+        });
+        summary.textContent=`共 ${shown.length} 个可选分组；点击分组后才加载该组缩略图。`;
+    };
+    const renderItems=()=>{
+        const group=activeGroup();
+        if(!group){ activeGroupKey=''; renderPicker(); return; }
+        const term=query.trim().toLowerCase();
+        const matched=group.items.filter(item=>!term || item.name.toLowerCase().includes(term));
+        const shown=matched.slice(0,visibleCount);
+        content.innerHTML=shown.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));align-content:start;gap:10px">${shown.map((item,index)=>`<button type="button" data-video-reference-item="${index}" title="${escapeAttr(item.name)}" style="min-width:0;padding:0;overflow:hidden;border:1px solid var(--line,#dbe4ee);border-radius:11px;background:var(--card-solid,#fff);color:var(--text,#0f172a);text-align:left;cursor:pointer"><img src="${escapeAttr(item.thumbnail)}" alt="" loading="lazy" style="display:block;width:100%;aspect-ratio:1/1;object-fit:cover;background:var(--soft,#f1f5f9)"><span style="display:block;padding:7px 8px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:800">${escapeHtml(item.name)}</span></button>`).join('')}${matched.length>shown.length ? `<button type="button" data-video-reference-more style="min-height:142px;border:1px dashed #93c5fd;border-radius:11px;background:#eff6ff;color:#1d4ed8;font-size:12px;font-weight:800;cursor:pointer">加载更多<br><small style="font-weight:700">剩余 ${matched.length-shown.length} 张</small></button>` : ''}</div>` : '<div style="min-height:180px;display:flex;align-items:center;justify-content:center;border:1px dashed var(--line,#cbd5e1);border-radius:12px;color:var(--muted,#64748b);font-size:12px;font-weight:700">该分组中没有匹配的图片</div>';
+        content.querySelectorAll('[data-video-reference-item]').forEach(button=>{ button.onclick=()=>choose(shown[Number(button.dataset.videoReferenceItem)]); });
+        content.querySelector('[data-video-reference-more]')?.addEventListener('click',()=>{ visibleCount+=72; renderItems(); });
+        summary.textContent=`${group.libraryName} / ${group.categoryName}：${matched.length} 张图片，当前显示 ${Math.min(visibleCount,matched.length)} 张。`;
+    };
+    const renderControls=()=>{
+        const group=activeGroup();
+        controls.innerHTML=`${group ? '<button type="button" data-video-reference-back style="height:34px;padding:0 10px;border:1px solid var(--line,#cbd5e1);border-radius:9px;background:var(--soft,#f8fafc);color:var(--text,#334155);font-weight:800;cursor:pointer">← 返回分组</button>' : ''}<input type="search" data-video-reference-search value="${escapeAttr(query)}" placeholder="${group ? '搜索当前分组图片' : '搜索素材分组'}" style="min-width:0;flex:1;height:34px;padding:0 10px;border:1px solid var(--line,#cbd5e1);border-radius:9px;background:var(--card-solid,#fff);color:var(--text,#0f172a);outline:none"><button type="button" data-video-reference-upload style="height:34px;padding:0 11px;border:1px solid #2563eb;border-radius:9px;background:#2563eb;color:#fff;font-weight:800;cursor:pointer;white-space:nowrap">上传新图</button>`;
+        controls.querySelector('[data-video-reference-back]')?.addEventListener('click',()=>{ activeGroupKey=''; visibleCount=72; query=''; renderPicker(); });
+        controls.querySelector('[data-video-reference-search]').addEventListener('input',event=>{ query=String(event.target.value || ''); visibleCount=72; group ? renderItems() : renderDirectory(); });
+        controls.querySelector('[data-video-reference-upload]').onclick=()=>{ close(); if(product) uploadProductImageForVideoAnalysis(nodeId); else uploadCharacterImageForVideoAnalysis(nodeId); };
+    };
+    const renderPicker=()=>{ renderControls(); activeGroup() ? renderItems() : renderDirectory(); };
+    modal.querySelector('[data-video-reference-close]').onclick=close;
+    modal.addEventListener('click',event=>{ if(event.target===modal) close(); });
+    renderPicker();
+}
+function videoShotLimit(node){ return Math.max(1, Math.min(96, Number(node?.videoShotLimit || 24) || 24)); }
+function videoSceneThreshold(node){
+    const value = Number(node?.videoSceneThreshold);
+    return [0.20, 0.30, 0.40].includes(value) ? value : 0.30;
+}
+function videoMaxSegmentSeconds(node){
+    const value=Number(node?.videoMaxSegmentSeconds || 8);
+    return Math.max(2,Math.min(30,Number.isFinite(value) ? value : 8));
+}
+function videoSegmentStrategy(node){
+    return node?.videoSegmentStrategy === 'generation-subsegments' ? 'generation-subsegments' : 'shot-first';
+}
+function seedanceVideoGenerationMode(node){ return 'first-frame'; }
+function seedanceVideoShotAnalysisFrameUrls(node){
+    const urls=[];
+    (node?.videoBreakdownShots || []).forEach(shot=>{
+        if(shot?.first_frame_url) urls.push(shot.first_frame_url);
+        if(shot?.last_frame_url) urls.push(shot.last_frame_url);
+    });
+    return [...new Set(urls)];
+}
+function seedanceVideoShotFrameUrls(node){
+    const urls=[];
+    (node?.videoBreakdownShots || []).forEach(shot=>{
+        if(shot?.first_frame_url) urls.push(shot.first_frame_url);
+    });
+    return [...new Set(urls)];
+}
+function seedanceVideoShotManifest(node){
+    return (node?.videoBreakdownShots || []).map(shot=>({
+        shot_id:String(shot?.shot_id || ''),
+        start_seconds:Number(shot?.start_seconds || 0),
+        end_seconds:Number(shot?.end_seconds || 0),
+        first_frame_url:String(shot?.first_frame_url || ''),
+        last_frame_url:String(shot?.last_frame_url || ''),
+        segment_kind:String(shot?.segment_kind || 'source_shot'),
+        parent_shot_id:String(shot?.parent_shot_id || '')
+    })).filter(shot=>shot.shot_id && shot.first_frame_url && shot.last_frame_url);
+}
+async function prepareSeedanceVideoBreakdown(node, options={}){
+    const videos = videoAnalysisVideoUrls(node);
+    const response = await cascadeFetch('/api/canvas-video-shots', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({
+            videos,
+            max_shots:videoShotLimit(node),
+            scene_threshold:videoSceneThreshold(node),
+            max_segment_seconds:videoMaxSegmentSeconds(node),
+            segment_strategy:videoSegmentStrategy(node)
+        })
+    }, options);
+    if(!response.ok){
+        const detail=await responseErrorMessage(response, '\u89c6\u9891\u5207\u955c\u5931\u8d25');
+        const detected=Number((String(detail).match(/\u68c0\u6d4b\u5230\s*(\d+)\s*\u4e2a\u955c\u5934/) || [])[1] || 0);
+        // The rejection is local, before the model is called. Raise the saved cap
+        // for the next deliberate run instead of silently merging candidate cuts.
+        if(detected > videoShotLimit(node) && detected <= 96){
+            node.videoShotLimit=detected;
+            scheduleSave();
+            render();
+            throw new Error(`${detail}\n\n已自动将“每视频镜头上限”调整为 ${detected}。请再次点击“分析原视频”，系统会分批分析，不会合并镜头。`);
+        }
+        throw new Error(detail);
+    }
+    const result=await response.json();
+    const shots = Array.isArray(result?.shots) ? result.shots : [];
+    if(!shots.length) throw new Error('\u672a\u8bc6\u522b\u5230\u53ef\u7528\u7684\u955c\u5934\u3002');
+    node.videoBreakdownRunId = String(result?.run_id || '');
+    node.videoBreakdownShots = shots;
+    node.videoBreakdownSourceShots = Array.isArray(result?.source_shots) ? result.source_shots : shots;
+    node.videoBreakdownGenerationSegments = Array.isArray(result?.generation_segments) ? result.generation_segments : [];
+    node.videoSegmentStrategy = String(result?.diagnostics?.segment_strategy || result?.videos?.[0]?.segment_strategy || videoSegmentStrategy(node));
+    node.videoBreakdownDiagnostics = result?.diagnostics || {};
+    return result;
+}
+function parseSeedanceBreakdownResponse(text){
+    const raw=String(text || '').trim();
+    const candidates=[raw];
+    const fenced=raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if(fenced) candidates.unshift(fenced[1].trim());
+    for(const candidate of candidates){
+        const start=candidate.indexOf('{');
+        const end=candidate.lastIndexOf('}');
+        if(start<0 || end<=start) continue;
+        try{
+            const parsed=JSON.parse(candidate.slice(start,end+1));
+            if(parsed && typeof parsed==='object'){
+                if(Array.isArray(parsed.shots)) parsed.shots=parsed.shots.map(shot=>({...shot,seedance_prompt:compactSeedancePrompt(shot)}));
+                return parsed;
+            }
+        }catch(_){}
+    }
+    throw new Error('模型未返回可用的视频分镜 JSON。请检查所选模型是否支持图像输入并重试。');
+}
+function seedanceShotText(shot, key){ return String(shot?.[key] || '').trim(); }
+function seedanceCompactText(value, limit=96){
+    const text=String(value || '').replace(/\s+/g,' ').replace(/^[：:;；、\-—]+/,'').trim();
+    if(text.length<=limit) return text;
+    const segment=text.slice(0,limit + 1);
+    const stops=[...segment.matchAll(/[。！？；，,.]/g)].map(match=>match.index).filter(index=>index>=Math.floor(limit * 0.58) && index<limit);
+    const cut=stops.length ? stops.at(-1) + 1 : limit;
+    return text.slice(0,cut).replace(/[，,；;、\s]+$/,'').trim();
+}
+function videoShotSpeakingValue(shot){
+    const value=shot?.speaking ?? shot?.is_speaking ?? shot?.has_dialogue;
+    if(typeof value==='boolean') return value;
+    if(typeof value==='number') return value>0;
+    const normalized=String(value || '').trim().toLowerCase();
+    return ['true','1','yes','是','说话','有台词'].includes(normalized);
+}
+function videoShotSpeechConstraint(shot){
+    const dialogue=seedanceCompactText(
+        seedanceShotText(shot,'dialogue') || seedanceShotText(shot,'spoken_line') || seedanceShotText(shot,'speech'),
+        28
+    ).replace(/[“”"']/g,'');
+    if(dialogue) return `台词：“${dialogue}”`;
+    return videoShotSpeakingValue(shot) ? '人物说话，无固定台词' : '人物不说话，无口型';
+}
+function compactSeedancePrompt(shot){
+    const rawPrompt=seedanceShotText(shot,'seedance_prompt').replace(/\s+/g,' ').trim();
+    const maxLength=120;
+    const original=seedanceCompactText(rawPrompt,maxLength);
+    const contract=shot?.shot_contract || {};
+    const action=seedanceCompactText(seedanceShotText(shot,'observed_action') || seedanceShotText(shot,'start_state'),28);
+    const endState=seedanceCompactText(seedanceShotText(shot,'end_state'),22);
+    const shotSize=seedanceCompactText(contract.shot_size || contract.camera || '',18);
+    const movement=seedanceCompactText(contract.camera_motion || contract.movement || contract.camera_move || '',18);
+    const composition=seedanceCompactText(contract.composition || '',18);
+    const lighting=seedanceCompactText(contract.lighting,16);
+    const continuity=seedanceCompactText(seedanceShotText(shot,'continuity_lock'),22);
+    const emotion=seedanceCompactText(seedanceShotText(shot,'emotion') || seedanceShotText(shot,'emotional_state') || seedanceShotText(shot,'mood'),18);
+    const speechConstraint=videoShotSpeechConstraint(shot);
+    const parts=[];
+    if(emotion) parts.push(`\u60c5\u7eea\uff1a${emotion}`);
+    if(speechConstraint) parts.push(speechConstraint);
+    if(action) parts.push(endState && !action.includes(endState) ? `${action}，至${endState}` : action);
+    else if(endState) parts.push(`动作至${endState}`);
+    if(shotSize) parts.push(`景别：${shotSize}`);
+    if(movement) parts.push(`运镜：${movement}`);
+    else if(composition) parts.push(`构图：${composition}`);
+    if(lighting) parts.push(`光线：${lighting}`);
+    if(continuity) parts.push(`保持${continuity}`);
+    const compact=seedanceCompactText(parts.join('。'),maxLength);
+    return compact || original;
+}
+function formatSeedanceBreakdownMarkdown(result, preparedShots){
+    const lines=['# Seedance 2.0 \u89c6\u9891\u62c6\u89e3',''];
+    const summary=String(result?.summary || '').trim();
+    const boundary=String(result?.evidence_boundary || '').trim();
+    if(summary) lines.push('## \u6982\u89c8','',summary,'');
+    if(boundary) lines.push('## \u8bc1\u636e\u8fb9\u754c','',boundary,'');
+    lines.push('## \u955c\u5934\u5361\u7247','');
+    const byId=new Map((result?.shots || []).filter(Boolean).map(shot=>[String(shot.shot_id || ''),shot]));
+    (preparedShots || []).forEach(source=>{
+        const shot=byId.get(String(source.shot_id || '')) || {};
+        const start=Number(source.start_seconds || 0).toFixed(2);
+        const end=Number(source.end_seconds || 0).toFixed(2);
+        lines.push(`### ${source.shot_id} | ${start}s - ${end}s`,'',`- \u53ef\u89c1\u52a8\u4f5c\uff1a${seedanceShotText(shot,'observed_action') || '\u5f85\u786e\u8ba4'}`,`- \u8fde\u7eed\u6027\u9501\uff1a${seedanceShotText(shot,'continuity_lock') || '\u5f85\u786e\u8ba4'}`,`- \u63d0\u793a\u8bcd\u5361\uff1a${compactSeedancePrompt(shot) || '\u672a\u8fd4\u56de'}`,'');
+    });
+    const review=Array.isArray(result?.manual_review) ? result.manual_review.filter(Boolean) : [];
+    if(review.length) lines.push('## \u5f85\u4eba\u5de5\u786e\u8ba4','',...review.map(item=>`- ${item}`));
+    return lines.join('\n').trim();
+}
+function formatVideoScriptAnalysisMarkdown(result, preparedShots){
+    const lines=['# \u89c6\u9891\u811a\u672c\u5206\u6790',''];
+    const summary=String(result?.summary || '').trim();
+    const sourceScript=String(result?.source_script || '').trim();
+    const boundary=String(result?.evidence_boundary || '').trim();
+    if(summary) lines.push('## \u89c6\u9891\u6982\u8981','',summary,'');
+    if(sourceScript) lines.push('## \u53d9\u4e8b\u4e0e\u811a\u672c\u7ed3\u6784','',sourceScript,'');
+    const scenes=Array.isArray(result?.scenes) ? result.scenes : [];
+    if(scenes.length){
+        lines.push('## \u573a\u666f\u7ed3\u6784','');
+        scenes.forEach((scene,index)=>lines.push(`- ${scene?.scene_id || `S${index+1}`}：${scene?.scene_name || scene?.narrative_function || '\u5f85\u786e\u8ba4'} ${scene?.location_time ? `（${scene.location_time}）` : ''}`));
+        lines.push('');
+    }
+    lines.push('## \u955c\u5934\u89c2\u5bdf','');
+    const byId=new Map((result?.shots || []).filter(Boolean).map(shot=>[String(shot.shot_id || ''),shot]));
+    (preparedShots || []).forEach(source=>{
+        const shot=byId.get(String(source.shot_id || '')) || {};
+        lines.push(`### ${source.shot_id}`,'',`- \u53ef\u89c1\u52a8\u4f5c：${seedanceShotText(shot,'observed_action') || '\u5f85\u786e\u8ba4'}`,`- \u955c\u5934\u4f5c\u7528：${seedanceShotText(shot,'purpose') || '\u5f85\u786e\u8ba4'}`,`- \u8fde\u7eed\u6027\u9501：${seedanceShotText(shot,'continuity_lock') || '\u5f85\u786e\u8ba4'}`,'');
+    });
+    if(boundary) lines.push('## \u8bc1\u636e\u8fb9\u754c','',boundary,'');
+    const review=Array.isArray(result?.manual_review) ? result.manual_review.filter(Boolean) : [];
+    if(review.length) lines.push('## \u5f85\u4eba\u5de5\u786e\u8ba4','',...review.map(item=>`- ${item}`));
+    return lines.join('\n').trim();
+}
+function formatVideoScriptRewriteMarkdown(result, preparedShots){
+    const lines=['# 我品视频脚本分析与仿写',''];
+    const summary=String(result?.summary || '').trim();
+    const boundary=String(result?.evidence_boundary || '').trim();
+    if(summary) lines.push('## 视频理解','',summary,'');
+    if(boundary) lines.push('## 证据边界','',boundary,'');
+    lines.push('## 仿写脚本','',String(result?.rewritten_script || result?.own_product_script || '').trim() || '待人工补充','');
+    if(String(result?.product_integration_logic || result?.product_placement_logic || '').trim()) lines.push('## 产品植入逻辑','',String(result.product_integration_logic || result.product_placement_logic).trim(),'');
+    const character=videoScriptProfileText(result?.character_profile, [['角色定位','role'],['外观与体态','appearance'],['服装','wardrobe'],['气质','temperament'],['动作规则','action_rules'],['人物三视图提示词','turnaround_prompt']]);
+    if(character) lines.push('## 人物设定','',character,'');
+    const scene=videoScriptProfileText(result?.scene_profile, [['场景','location'],['时间','time_of_day'],['光线','lighting'],['色彩','palette'],['布景规则','set_rules'],['场景生图提示词','generation_prompt']]);
+    const scenes=Array.isArray(result?.scenes) ? result.scenes : [];
+    if(scene || scenes.length){
+        lines.push('## 场景设定','');
+        if(scene) lines.push(scene,'');
+        scenes.forEach((item,index)=>lines.push(`### ${item?.scene_id || `S${index+1}`} ${item?.scene_name || ''}`,'',String(item?.description || '').trim(),String(item?.generation_prompt || '').trim() ? `- 场景生图提示词：${String(item.generation_prompt).trim()}` : ''));
+        lines.push('');
+    }
+    lines.push('## 镜头拆分','');
+    const byId=new Map((result?.shots || []).filter(Boolean).map(shot=>[String(shot.shot_id || ''),shot]));
+    (preparedShots || []).forEach(source=>{
+        const shot=byId.get(String(source.shot_id || '')) || {};
+        const start=Number(source.start_seconds || 0).toFixed(2);
+        const end=Number(source.end_seconds || 0).toFixed(2);
+        lines.push(`### ${source.shot_id} | ${start}s - ${end}s`,'',`- 剧情节拍：${seedanceShotText(shot,'story_beat') || seedanceShotText(shot,'purpose') || '待确认'}`,`- 首帧要求：${seedanceShotText(shot,'first_frame_instruction') || '以镜头首帧卡为准'}`,`- 视频提示词：${compactSeedancePrompt(shot) || '未返回'}`,`- 连续性锁：${seedanceShotText(shot,'continuity_lock') || '待确认'}`,'');
+    });
+    const review=Array.isArray(result?.manual_review) ? result.manual_review.filter(Boolean) : [];
+    if(review.length) lines.push('## 待人工确认','',...review.map(item=>`- ${item}`));
+    return lines.join('\n').trim();
+}
+function seedancePromptCardText(shot, hasProductReference, hasCharacterReference){
+    const prompt=compactSeedancePrompt(shot);
+    const roles=[];
+    if(hasProductReference) roles.push('产品：替换为我品参考图');
+    if(hasCharacterReference) roles.push('人物：替换为人物参考图');
+    return [prompt, roles.join('；')].filter(Boolean).join('\n');
+}
+function videoBreakdownProductReference(frameNode){
+    const sourceNode=nodes.find(item=>item?.id===frameNode?.videoBreakdown?.sourceNodeId);
+    const value=frameNode?.videoBreakdown?.productReference || (sourceNode ? videoAnalysisProductRefs(sourceNode)[0] : null);
+    const url=String(value?.url || '').trim();
+    return url ? {url,name:String(value?.name || '\u6211\u54c1\u4ea7\u54c1\u56fe').trim() || '\u6211\u54c1\u4ea7\u54c1\u56fe'} : null;
+}
+function videoBreakdownCharacterReference(frameNode){
+    const sourceNode=nodes.find(item=>item?.id===frameNode?.videoBreakdown?.sourceNodeId);
+    const value=frameNode?.videoBreakdown?.characterReference || videoAnalysisCharacterRefs(sourceNode)[0];
+    const url=String(value?.url || '').trim();
+    return url ? {url,name:String(value?.name || '\u4eba\u7269\u53c2\u8003\u56fe').trim() || '\u4eba\u7269\u53c2\u8003\u56fe'} : null;
+}
+function videoBreakdownGeneratedFirstFrameReference(frameNode){
+    const detail=frameNode?.videoBreakdown || {};
+    if(detail.role!=='last_frame' || !detail.runId || !detail.shotId) return null;
+    const first=nodes.find(item=>item?.type==='image' && item?.videoBreakdown?.runId===detail.runId && item?.videoBreakdown?.shotId===detail.shotId && item?.videoBreakdown?.role==='first_frame');
+    const taskId=String(first?.videoBreakdown?.replacementTaskId || '').trim();
+    const task=taskId ? nodes.find(item=>item?.id===taskId) : null;
+    const output=generatedImageRefs(task).at(-1);
+    return output?.url ? {url:output.url,name:output.name || `${detail.shotId} \u9996\u5e27\u66ff\u6362\u7248`,kind:'image'} : null;
+}
+function videoBreakdownFrameReplacementPrompt(frameNode, stage='combined'){
+    const detail=frameNode?.videoBreakdown || {};
+    const product=videoBreakdownProductReference(frameNode);
+    const character=videoBreakdownCharacterReference(frameNode);
+    const firstFrame=videoBreakdownGeneratedFirstFrameReference(frameNode);
+    if((!product && !character) || detail.sourceRole!=='source_composition') return '';
+    const phase=detail.role==='first_frame' ? '首帧' : '尾帧';
+    const shot=`${detail.shotId || '当前镜头'} ${phase}`;
+    const normalizedStage=String(stage || 'combined');
+    if(normalizedStage==='character'){
+        return `${shot}：图1仅锁定人物身份，图2仅参考构图、动作、场景和光线。只替换人物，保持机位与服装逻辑；不加文字、Logo或新增人物。${firstFrame ? '图3仅锁定同一人物与场景连续性。' : ''}`;
+    }
+    if(normalizedStage==='product_after_character'){
+        return `${shot}：图1为我品产品，图2为已替换人物画面。只将可见产品换成图1，保持人物、手势、场景、机位和光线；不加文字、Logo或其他产品。`;
+    }
+    if(normalizedStage==='product'){
+        return `${shot}：图1为我品产品，图2仅参考构图、人物、场景和光线。只替换可见产品，其他画面不变；不加文字、Logo或海报元素。`;
+    }
+    const roles=[];
+    if(product) roles.push('图2为我品产品');
+    if(character) roles.push(product ? '图3为人物身份' : '图2为人物身份');
+    return `${shot}：图1仅参考构图、动作、场景和光线。${roles.join('，')}。只做人物与产品替换，保持镜头连续；不加文字、Logo或海报元素。`;
+}
+function videoBreakdownFrameReplacementSources(frameNode, stage='combined'){
+    const product=videoBreakdownProductReference(frameNode);
+    const character=videoBreakdownCharacterReference(frameNode);
+    const firstFrame=videoBreakdownGeneratedFirstFrameReference(frameNode);
+    const detail=frameNode?.videoBreakdown || {};
+    if((!product && !character) || detail.sourceRole!=='source_composition' || !frameNode?.url) return null;
+    const kind=mediaKindForNode(frameNode);
+    const phase=detail.role==='first_frame' ? '首帧' : '尾帧';
+    const normalizedStage=String(stage || 'combined');
+    if(normalizedStage==='character'){
+        if(!character) return null;
+        const sources=[
+            {id:frameNode.id + ':own-character',type:'videoBreakdownCharacter',label:'人物身份参考（参考图 1）',preview:character.url,refs:[{url:character.url,name:character.name,role:'own_character_identity',kind:'image'}],prompt:''},
+            {id:frameNode.id,type:kind,label:`原视频${phase}构图（参考图 2）`,preview:frameNode.url,refs:[{url:frameNode.url,name:frameNode.name || kind,role:'source_composition',kind}],prompt:''},
+        ];
+        if(firstFrame) sources.push({id:frameNode.id + ':generated-first',type:'videoBreakdownGeneratedFirst',label:'已生成首帧连续性参考（参考图 3）',preview:firstFrame.url,refs:[{url:firstFrame.url,name:firstFrame.name,role:'generated_first_frame_continuity',kind:'image'}],prompt:''});
+        sources.push({id:frameNode.id + ':replacement-prompt',type:'videoBreakdownReplacementPrompt',label:`${phase}人物替换指令`,refs:[],prompt:videoBreakdownFrameReplacementPrompt(frameNode,'character')});
+        return sources;
+    }
+    if(normalizedStage==='product_after_character'){
+        if(!product) return null;
+        return [
+            {id:frameNode.id + ':own-product',type:'videoBreakdownProduct',label:'我品产品身份参考（参考图 1）',preview:product.url,refs:[{url:product.url,name:product.name,role:'own_product_identity',kind:'image'}],prompt:''},
+        ];
+    }
+    if(normalizedStage==='product'){
+        if(!product) return null;
+        return [
+            {id:frameNode.id + ':own-product',type:'videoBreakdownProduct',label:'我品产品参考（参考图 1）',preview:product.url,refs:[{url:product.url,name:product.name,role:'own_product_identity',kind:'image'}],prompt:''},
+            {id:frameNode.id,type:kind,label:`原视频${phase}构图（参考图 2）`,preview:frameNode.url,refs:[{url:frameNode.url,name:frameNode.name || kind,role:'source_composition',kind}],prompt:''},
+            {id:frameNode.id + ':replacement-prompt',type:'videoBreakdownReplacementPrompt',label:`${phase}产品替换指令`,refs:[],prompt:videoBreakdownFrameReplacementPrompt(frameNode,'product')},
+        ];
+    }
+    const sources=[
+        {id:frameNode.id,type:kind,label:`原视频${phase}构图`,preview:frameNode.url,refs:[{url:frameNode.url,name:frameNode.name || kind,role:'source_composition',kind}],prompt:''},
+    ];
+    if(product) sources.push({id:frameNode.id + ':own-product',type:'videoBreakdownProduct',label:'我品产品身份参考',preview:product.url,refs:[{url:product.url,name:product.name,role:'own_product_identity',kind:'image'}],prompt:''});
+    if(character) sources.push({id:frameNode.id + ':own-character',type:'videoBreakdownCharacter',label:'人物身份参考',preview:character.url,refs:[{url:character.url,name:character.name,role:'own_character_identity',kind:'image'}],prompt:''});
+    if(firstFrame) sources.push({id:frameNode.id + ':generated-first',type:'videoBreakdownGeneratedFirst',label:'已生成首帧连续性参考',preview:firstFrame.url,refs:[{url:firstFrame.url,name:firstFrame.name,role:'generated_first_frame_continuity',kind:'image'}],prompt:''});
+    sources.push({id:frameNode.id + ':replacement-prompt',type:'videoBreakdownReplacementPrompt',label:`${phase}替换指令`,refs:[],prompt:videoBreakdownFrameReplacementPrompt(frameNode)});
+    return sources;
+}
+function materializeSeedanceShotCards(node, result, preparedShots){
+    const sourceShots=Array.isArray(preparedShots) ? preparedShots : [];
+    const outputById=new Map((result?.shots || []).filter(Boolean).map(shot=>[String(shot.shot_id || ''),shot]));
+    const missing=sourceShots.filter(shot=>!seedanceShotText(outputById.get(String(shot.shot_id || '')),'seedance_prompt'));
+    if(missing.length) throw new Error(`模型未为 ${missing.map(shot=>shot.shot_id).join(', ')} 返回可用的 Seedance 提示词。`);
+    pushUndo();
+    const runId=String(node.videoBreakdownRunId || uid('video-run'));
+    const baseX=Number(node.x || 0) + Math.max(460, Number(node.w || 390) + 70);
+    const baseY=Number(node.y || 0);
+    const productRef=videoAnalysisProductRefs(node)[0] || null;
+    const characterRef=videoAnalysisCharacterRefs(node)[0] || null;
+    const productReference=productRef ? {url:productRef.url,name:productRef.name || '我品产品图'} : null;
+    const characterReference=characterRef ? {url:characterRef.url,name:characterRef.name || '人物参考图'} : null;
+    const imageWidth=250;
+    const promptWidth=320;
+    const planWidth=260;
+    const cardHeight=324;
+    const gap=24;
+    const scriptRewrite=isVideoScriptRewriteNode(node);
+    const groupHeight=cardHeight + 78;
+    const groupWidth=imageWidth + promptWidth + gap + 48 + (scriptRewrite ? planWidth + gap : 0);
+    const created=[];
+    sourceShots.forEach((source,index)=>{
+        const shot=outputById.get(String(source.shot_id || '')) || {};
+        const y=baseY + index * (groupHeight + 38);
+        const isGenerationChild=source.segment_kind==='generation_subsegment';
+        const parentShotId=String(source.parent_shot_id || '');
+        const displayId=isGenerationChild && parentShotId ? `${parentShotId}\u00b7${source.shot_id.split('-').pop()}` : source.shot_id;
+        const meta={runId,sourceNodeId:node.id,shotId:source.shot_id,shotOrder:index + 1,segmentKind:source.segment_kind || 'source_shot',parentShotId};
+        const group={id:uid('grp'),type:'group',x:baseX-24,y:y-58,w:groupWidth,h:groupHeight,title:`${source.shot_id} · 首帧驱动`,items:[],videoBreakdown:{...meta,role:'shot_group',hasProductReference:Boolean(productReference),hasCharacterReference:Boolean(characterReference)}};
+        if(isGenerationChild) group.title=`${displayId} \u00b7 \u751f\u6210\u5b50\u7247\u6bb5`;
+        else group.title=scriptRewrite ? `${source.shot_id} · 我品镜头改写准备` : `${source.shot_id} · 首帧驱动`;
+        const first={id:uid('img'),type:'image',x:baseX,y,w:imageWidth,h:cardHeight,url:source.first_frame_url,name:`${source.shot_id} ${isVideoScriptRewriteNode(node) ? '镜头首帧图 · 我品脚本参考' : '原视频首帧 · 构图参考'}`,mediaKind:'image',videoBreakdown:{...meta,role:'first_frame',sourceRole:'source_composition',firstFrameInstruction:seedanceShotText(shot,'first_frame_instruction'),...(productReference ? {productReference} : {}),...(characterReference ? {characterReference} : {})}};
+        const shotPlan=scriptRewrite ? {
+            id:uid('prompt'),type:'prompt',x:baseX+imageWidth+gap,y,w:planWidth,h:cardHeight,
+            name:`${source.shot_id} · 镜头拆分`,
+            text:[
+                `剧情节拍：${seedanceShotText(shot,'story_beat') || seedanceShotText(shot,'purpose') || '待确认'}`,
+                `我品植入：${seedanceShotText(shot,'product_placement') || '按我品脚本确认'}`,
+                `首帧生成：${seedanceShotText(shot,'first_frame_instruction') || '保留原镜头构图，按我品脚本替换人物/产品'}`,
+                `连续性：${seedanceShotText(shot,'continuity_lock') || '人物、产品、场景与光线保持连续'}`
+            ].join('\n\n'),
+            videoBreakdown:{...meta,role:'shot_plan',storyBeat:seedanceShotText(shot,'story_beat'),productPlacement:seedanceShotText(shot,'product_placement'),firstFrameInstruction:seedanceShotText(shot,'first_frame_instruction'),continuityLock:seedanceShotText(shot,'continuity_lock')}
+        } : null;
+        const prompt={id:uid('prompt'),type:'prompt',x:baseX+imageWidth+gap+(shotPlan ? planWidth+gap : 0),y,w:promptWidth,h:cardHeight,text:seedancePromptCardText(shot,Boolean(productRef),Boolean(characterRef)),name:`${source.shot_id} · Seedance 提示词`,videoBreakdown:{...meta,role:'seedance_prompt',observedAction:seedanceShotText(shot,'observed_action'),continuityLock:seedanceShotText(shot,'continuity_lock'),hasOwnProductReference:Boolean(productRef),hasCharacterReference:Boolean(characterRef)}};
+        group.items=shotPlan ? [first.id,shotPlan.id,prompt.id] : [first.id,prompt.id];
+        nodes.push(group,first,...(shotPlan ? [shotPlan] : []),prompt);
+        connections.push(connectionRecord(node.id,group.id),connectionRecord(first.id,shotPlan ? shotPlan.id : prompt.id));
+        if(shotPlan) connections.push(connectionRecord(shotPlan.id,prompt.id));
+        created.push({shot_id:source.shot_id,group_id:group.id,first_id:first.id,plan_id:shotPlan?.id || '',prompt_id:prompt.id,last_id:'',product_id:'',character_id:'',generation_mode:seedanceVideoGenerationMode(node)});
+    });
+    node.videoBreakdownRuns=[...(node.videoBreakdownRuns || []),{runId,createdAt:Date.now(),cards:created,shotCount:created.length,productReferenceUrl:productRef?.url || '',characterReferenceUrl:characterRef?.url || ''}].slice(-12);
+    return created;
+}
+
+function videoScriptProfileText(value, fields){
+    if(value && typeof value==='object'){
+        return fields.map(([label,key])=>{
+            const text=String(value[key] || '').trim();
+            return text ? `- ${label}：${text}` : '';
+        }).filter(Boolean).join('\n');
+    }
+    return String(value || '').trim();
+}
+function materializeVideoScriptAnalysisCards(node, result, preparedShots){
+    pushUndo();
+    const runId=String(node.videoBreakdownRunId || uid('video-script-analysis'));
+    const baseX=Number(node.x || 0) + Math.max(460, Number(node.w || 390) + 70);
+    const baseY=Number(node.y || 0) - 16;
+    const material={
+        id:uid('prompt'), type:'prompt', x:baseX, y:baseY, w:460, h:350,
+        name:'原视频脚本分析 · 参考素材',
+        text:formatVideoScriptAnalysisMarkdown(result, preparedShots),
+        videoScriptRewrite:{runId,sourceNodeId:node.id,role:'source_script_analysis'}
+    };
+    const group={
+        id:uid('grp'), type:'group', x:baseX-24, y:baseY-54, w:508, h:432,
+        title:'视频脚本分析 · 参考素材', items:[material.id],
+        videoScriptRewrite:{runId,sourceNodeId:node.id,role:'source_analysis_output'}
+    };
+    nodes.push(material,group);
+    connections.push(connectionRecord(node.id,group.id));
+    const run={runId,createdAt:Date.now(),groupId:group.id,cardIds:[material.id],shotCount:(preparedShots || []).length};
+    node.videoScriptAnalysisRuns=[...(node.videoScriptAnalysisRuns || []),run].slice(-12);
+    return [{group_id:group.id,card_ids:[material.id]}];
+}
+function videoScriptFirstFramePrompt(value){
+    const prompt=String(value || '').replace(/\s+/g,' ').trim();
+    const vertical=/9\s*[:：x×]\s*16/i.test(prompt);
+    return vertical ? prompt : `9:16竖版首帧。${prompt || '人物与场景状态待根据脚本确认。'}`;
+}
+function videoScriptRewriteSectionKey(card){
+    const role=String(card?.videoScriptRewrite?.role || card?.key || 'other');
+    if(role==='rewritten_script') return 'overview';
+    if(role==='character_profile' || role==='character_turnaround') return 'character';
+    if(role.startsWith('scene_')) return 'scene';
+    const shotId=videoScriptRewriteShotId(card);
+    return shotId ? `shot:${shotId}` : 'other';
+}
+function videoScriptRewriteShotId(card){
+    const explicit=String(card?.videoScriptRewrite?.shotId || card?.shotId || '').trim();
+    if(explicit) return explicit;
+    const role=String(card?.videoScriptRewrite?.role || card?.key || '').trim();
+    // Support V01-S01, S01, and localized ids. The known card suffix is the
+    // reliable boundary between a shot id and its generated prompt type.
+    const match=role.match(/^(.+?)_(?:plan|first_frame|seedance)$/i);
+    return match ? String(match[1] || '').trim() : '';
+}
+function videoScriptShotNeedsProductReference(shot){
+    const explicit=shot?.product_required ?? shot?.requires_product_image ?? shot?.show_product;
+    if(typeof explicit==='boolean') return explicit;
+    if(typeof explicit==='number') return explicit > 0;
+    const explicitText=String(explicit || '').trim().toLowerCase();
+    if(['true','yes','1','需要','是'].includes(explicitText)) return true;
+    if(['false','no','0','不需要','否'].includes(explicitText)) return false;
+    const placement=String(shot?.product_placement || '').trim();
+    if(/(?:不出现产品|不展示产品|无产品|产品不入镜|无需.*产品|不植入)/.test(placement)) return false;
+    if(placement) return true;
+    const frameInstruction=String(shot?.first_frame_instruction || '').trim();
+    return /(?:我品|产品|商品|包装|瓶身|盒装|拿着|手持)/.test(frameInstruction);
+}
+function videoScriptRewriteReferenceGuideHtml(node){
+    const guide=node?.videoScriptRewrite?.referenceGuide;
+    if(!guide || typeof guide!=='object') return '';
+    const inputs=Array.isArray(guide.inputs) ? guide.inputs.filter(Boolean) : [];
+    const inputHtml=inputs.length
+        ? inputs.map(item=>`<li><strong>${escapeHtml(String(item?.name || '\u53c2\u8003\u56fe'))}</strong><span>${escapeHtml(String(item?.use || ''))}</span></li>`).join('')
+        : `<li class="empty"><strong>\u65e0\u9700\u56fe\u7247</strong><span>\u4ec5\u4f7f\u7528\u5f53\u524d\u6587\u5b57\u8bbe\u5b9a</span></li>`;
+    const output=String(guide.output || '').trim();
+    return `<aside class="video-script-reference-guide"><div class="guide-title">\u56fe\u7247\u8f93\u5165</div><ul>${inputHtml}</ul>${output ? `<div class="guide-output">\u9884\u671f\u4ea7\u51fa\uff1a<strong>${escapeHtml(output)}</strong></div>` : ''}</aside>`;
+}
+function videoScriptRewriteSectionTitle(key){
+    if(key==='overview') return '仿写脚本 · 总览';
+    if(key==='character') return '人物设定 · 参考与三视图';
+    if(key==='scene') return '场景设定 · 生图提示词';
+    if(key.startsWith('shot:')) return `${key.slice(5)} · 镜头执行包`;
+    return '补充素材';
+}
+function videoScriptRewriteSectionOptions(key, count){
+    if(key==='overview') return {columns:1,cardW:520,cardH:300};
+    if(key==='character') return {columns:Math.min(2,count),cardW:350,cardH:210};
+    if(key==='scene') return {columns:Math.min(2,count),cardW:350,cardH:210};
+    if(key.startsWith('shot:')) return {columns:Math.min(3,count),cardW:300,cardH:205};
+    return {columns:Math.min(2,count),cardW:340,cardH:190};
+}
+function splitVideoScriptRewriteSections(cards=[]){
+    const buckets=new Map();
+    cards.forEach(card=>{
+        const key=videoScriptRewriteSectionKey(card);
+        if(!buckets.has(key)) buckets.set(key,[]);
+        buckets.get(key).push(card);
+    });
+    const fixed=['overview','character','scene'];
+    const shotKeys=[...buckets.keys()].filter(key=>key.startsWith('shot:')).sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
+    // Only reusable materials come first. Every subsequent shot gets its own
+    // group; fallback content remains isolated at the end.
+    const ordered=[...fixed.filter(key=>buckets.has(key)),...shotKeys,...(buckets.has('other') ? ['other'] : [])].filter((key,index,list)=>list.indexOf(key)===index);
+    return ordered.map(key=>({key,cards:buckets.get(key) || []}));
+}
+function layoutVideoScriptRewriteSections(node, runId, cards=[], options={}){
+    const sections=splitVideoScriptRewriteSections(cards);
+    const gap=22;
+    let cursorY=Number(options.baseY || 0);
+    const baseX=Number(options.baseX || 0);
+    const groupIds=[];
+    const cardIds=[];
+    sections.forEach((section,index)=>{
+        const style=videoScriptRewriteSectionOptions(section.key,section.cards.length);
+        const columns=Math.max(1,style.columns || 1);
+        const rows=Math.max(1,Math.ceil(section.cards.length / columns));
+        const width=columns*style.cardW+(columns-1)*gap+48;
+        const height=rows*style.cardH+(rows-1)*gap+98;
+        const group=index===0 && options.primaryGroup
+            ? options.primaryGroup
+            : {id:uid('grp'),type:'group',items:[]};
+        group.x=baseX-24;
+        group.y=cursorY-54;
+        group.w=width;
+        group.h=height;
+        group.title=videoScriptRewriteSectionTitle(section.key);
+        group.items=section.cards.map(card=>card.id);
+        group.videoScriptRewrite={...(group.videoScriptRewrite || {}),runId,sourceNodeId:node.id,role:'rewrite_output_section',section:section.key,layout:'shot-groups-v2'};
+        section.cards.forEach((card,cardIndex)=>{
+            const column=cardIndex % columns;
+            const row=Math.floor(cardIndex / columns);
+            card.x=baseX+column*(style.cardW+gap);
+            card.y=cursorY+row*(style.cardH+gap);
+            card.w=style.cardW;
+            card.h=style.cardH;
+            card.videoScriptRewrite={...(card.videoScriptRewrite || {}),runId,sourceNodeId:node.id,role:String(card.videoScriptRewrite?.role || card.key || 'other')};
+            cardIds.push(card.id);
+        });
+        if(!nodes.includes(group)) nodes.push(group);
+        groupIds.push(group.id);
+        cursorY+=height+46;
+    });
+    return {groupIds,cardIds};
+}
+function migrateLegacyVideoScriptRewriteLayouts(){
+    let changed=false;
+    const legacyGroups=nodes.filter(group=>group?.type==='group' && ['rewrite_output','rewrite_output_section'].includes(group?.videoScriptRewrite?.role) && group?.videoScriptRewrite?.layout!=='shot-groups-v2');
+    legacyGroups.forEach(group=>{
+        const cards=(group.items || []).map(id=>nodes.find(item=>item?.id===id)).filter(item=>item?.type==='prompt' && item?.videoScriptRewrite);
+        if(!cards.length) return;
+        const sourceNode=nodes.find(item=>item?.id===group.videoScriptRewrite?.sourceNodeId) || {id:group.videoScriptRewrite?.sourceNodeId || ''};
+        const runId=String(group.videoScriptRewrite?.runId || uid('video-script-rewrite'));
+        const layout=layoutVideoScriptRewriteSections(sourceNode,runId,cards,{baseX:Number(group.x || 0)+24,baseY:Number(group.y || 0)+54,primaryGroup:group});
+        nodes.filter(item=>isVideoScriptRewriteNode(item) && item?.id===sourceNode.id).forEach(item=>{
+            (item.videoScriptRewriteRuns || []).forEach(run=>{
+                if(run.groupId===group.id || run.runId===runId){
+                    run.groupId=layout.groupIds[0] || group.id;
+                    run.groupIds=layout.groupIds;
+                    run.globalCardIds=layout.cardIds;
+                }
+            });
+        });
+        changed=true;
+    });
+    return changed;
+}
+function materializeVideoScriptRewriteCards(node, result, preparedShots){
+    pushUndo();
+    const runId=String(node.videoBreakdownRunId || uid('video-script-rewrite'));
+    const baseX=Number(node.x || 0) + Math.max(460, Number(node.w || 390) + 70);
+    // Keep rewritten assets below the source-analysis card so the two stages never overlap.
+    const baseY=Number(node.y || 0) + Math.max(420, Number(node.h || 0) + 36);
+    const character=videoScriptProfileText(result?.character_profile, [
+        ['角色定位','role'],['外观与体态','appearance'],['服装','wardrobe'],['气质','temperament'],['动作规则','action_rules']
+    ]);
+    const cards=[
+        {id:uid('prompt'),type:'prompt',key:'rewritten_script',name:'仿写脚本',text:[String(result?.rewritten_script || result?.own_product_script || '').trim(),String(result?.product_integration_logic || result?.product_placement_logic || '').trim() ? `\n\n产品植入逻辑：${String(result.product_integration_logic || result.product_placement_logic).trim()}` : ''].filter(Boolean).join('') || '未返回仿写脚本，请人工补充。'},
+        {id:uid('prompt'),type:'prompt',key:'character_profile',name:'人物设定',text:character || '未返回人物设定，请人工补充。'},
+        {id:uid('prompt'),type:'prompt',key:'character_turnaround',name:'人物三视图 · Image2 生图提示词',text:String(result?.character_profile?.turnaround_prompt || '').trim() || '未返回人物三视图提示词，请人工补充。'}
+    ];
+    const scenes=Array.isArray(result?.scenes) && result.scenes.length ? result.scenes : (result?.scene_profile ? [{scene_id:'S01',scene_name:'场景设定',description:videoScriptProfileText(result.scene_profile,[['场景','location'],['时间','time_of_day'],['光线','lighting'],['色彩','palette'],['布景规则','set_rules']]),generation_prompt:result?.scene_profile?.generation_prompt || ''}] : []);
+    scenes.forEach((scene,index)=>cards.push({
+        id:uid('prompt'),type:'prompt',key:`scene_${scene?.scene_id || index+1}`,
+        name:`${scene?.scene_id || `S${index+1}`} · 场景生图提示词`,
+        text:[String(scene?.description || '').trim(),String(scene?.generation_prompt || '').trim()].filter(Boolean).join('\n\n') || '未返回场景生图提示词，请人工补充。'
+    }));
+    const sourceOrder=(preparedShots || []).map(item=>String(item?.shot_id || '')).filter(Boolean);
+    const outputById=new Map((result?.shots || []).filter(Boolean).map(item=>[String(item?.shot_id || ''),item]));
+    const orderedShots=[...sourceOrder.map(id=>outputById.get(id)).filter(Boolean), ...(result?.shots || []).filter(item=>item && !sourceOrder.includes(String(item?.shot_id || '')))];
+    orderedShots.forEach((shot,index)=>{
+        const shotId=String(shot?.shot_id || `V01-S${index+1}`);
+        const productPlacement=String(shot?.product_placement || '').trim();
+        const productLine=videoScriptShotNeedsProductReference(shot)
+            ? `产品植入：${productPlacement || '使用我品产品图替换镜头中的产品'}`
+            : '';
+        cards.push(
+            {id:uid('prompt'),type:'prompt',key:`${shotId}_plan`,name:`${shotId} · 镜头脚本`,text:[String(shot?.story_beat || shot?.purpose || '').trim(),String(shot?.start_state || '').trim() ? `起始：${String(shot.start_state).trim()}` : '',String(shot?.end_state || '').trim() ? `结束：${String(shot.end_state).trim()}` : '',productLine,String(shot?.continuity_lock || '').trim() ? `连续性：${String(shot.continuity_lock).trim()}` : ''].filter(Boolean).join('\n') || '未返回镜头脚本。'},
+            {id:uid('prompt'),type:'prompt',key:`${shotId}_first_frame`,name:`${shotId} · 9:16 首帧 · Image2 提示词`,text:videoScriptFirstFramePrompt(shot?.first_frame_instruction)},
+            {id:uid('prompt'),type:'prompt',key:`${shotId}_seedance`,name:`${shotId} · Seedance 视频提示词`,text:compactSeedancePrompt(shot) || '未返回视频提示词。'}
+        );
+    });
+    const sceneImageNameForShot=shotId=>{
+        const shot=outputById.get(String(shotId || '')) || {};
+        const sceneId=String(shot?.scene_id || scenes[0]?.scene_id || 'S01').trim() || 'S01';
+        return `${sceneId} · 场景设定图`;
+    };
+    const ownProductReference=videoAnalysisProductRefs(node)[0] || null;
+    const ownProductName=String(ownProductReference?.name || '我品产品图').trim() || '我品产品图';
+    cards.forEach(card=>{
+        const key=String(card.key || '');
+        const shotId=videoScriptRewriteShotId(card);
+        const shot=outputById.get(String(shotId || '')) || {};
+        let referenceGuide={inputs:[]};
+        if(key==='rewritten_script') referenceGuide.output='仿写脚本 · 文字素材';
+        else if(key==='character_profile') referenceGuide.output='人物设定 · 文字素材';
+        else if(key==='character_turnaround') referenceGuide.output='人物三视图图 · 供后续全部镜头使用';
+        else if(key.startsWith('scene_')) referenceGuide.output=`${key.slice('scene_'.length) || 'S01'} · 场景设定图`;
+        else if(shotId && key.endsWith('_plan')) referenceGuide.output=`${shotId} · 镜头执行说明`;
+        else if(shotId && key.endsWith('_first_frame')){
+            const inputs=[
+                {name:'人物三视图图',use:'锁定人物身份、外观与服装'},
+                {name:sceneImageNameForShot(shotId),use:'锁定场景、光线与色调'}
+            ];
+            if(videoScriptShotNeedsProductReference(shot)){
+                inputs.push({
+                    name:ownProductName,
+                    use:ownProductReference
+                        ? '替换镜头中的产品；锁定我品包装、颜色、比例与材质'
+                        : '该镜头需要产品植入，请先回到节点顶部选择我品产品图'
+                });
+            }
+            referenceGuide={
+                inputs,
+                output:`${shotId} · 9:16 首帧图`
+            };
+        }else if(shotId && key.endsWith('_seedance')){
+            referenceGuide={
+                inputs:[{name:`${shotId} · 9:16 首帧图`,use:'作为视频生成的首帧参考'}],
+                output:`${shotId} · 视频片段`
+            };
+        }
+        card.videoScriptRewrite={...(card.videoScriptRewrite || {}),runId,sourceNodeId:node.id,role:card.key,shotId,referenceGuide};
+        nodes.push(card);
+    });
+    const layout=layoutVideoScriptRewriteSections(node,runId,cards,{baseX,baseY});
+    if(layout.groupIds[0]) connections.push(connectionRecord(node.id,layout.groupIds[0]));
+    const run={runId,createdAt:Date.now(),groupId:layout.groupIds[0] || '',groupIds:layout.groupIds,globalCardIds:layout.cardIds,shotCount:orderedShots.length};
+    node.videoScriptRewriteRuns=[...(node.videoScriptRewriteRuns || []),run].slice(-12);
+    return layout.groupIds.map(groupId=>({group_id:groupId,global_card_ids:layout.cardIds}));
+}
+function videoScriptRewriteCardIds(node){
+    const existing=new Set(nodes.map(item=>item?.id).filter(Boolean));
+    const latestRewrite=[...(node?.videoScriptRewriteRuns || [])].reverse()[0] || {};
+    const latestAnalysis=[...(node?.videoScriptAnalysisRuns || [])].reverse()[0] || {};
+    return [...new Set([
+        latestAnalysis.groupId,...(latestAnalysis.cardIds || []),
+        latestRewrite.groupId,...(latestRewrite.groupIds || []),...(latestRewrite.globalCardIds || [])
+    ].filter(id=>id && existing.has(id)))];
+}
+function seedanceVideoBreakdownCardIds(node){
+    if(isVideoScriptRewriteNode(node)) return videoScriptRewriteCardIds(node);
+    const runs=Array.isArray(node?.videoBreakdownRuns) ? node.videoBreakdownRuns : [];
+    const latest=[...runs].reverse().find(run=>Array.isArray(run?.cards) && run.cards.length);
+    if(!latest) return [];
+    const existing=new Set(nodes.map(item=>item?.id).filter(Boolean));
+    return latest.cards.flatMap(card=>[card?.group_id,card?.first_id,card?.prompt_id,card?.product_id,card?.character_id]).filter(id=>id && existing.has(id));
+}
+function focusSeedanceVideoBreakdownCards(nodeId){
+    const source=nodes.find(item=>item?.id === nodeId);
+    const ids=seedanceVideoBreakdownCardIds(source);
+    if(!ids.length || !board) return false;
+    const targets=ids.map(id=>nodes.find(item=>item?.id === id)).filter(Boolean);
+    if(!targets.length) return false;
+    const rects=targets.map(estimatedNodeRect);
+    const minX=Math.min(...rects.map(rect=>rect.x));
+    const minY=Math.min(...rects.map(rect=>rect.y));
+    const maxX=Math.max(...rects.map(rect=>rect.x + rect.w));
+    const maxY=Math.max(...rects.map(rect=>rect.y + rect.h));
+    const screen=board.getBoundingClientRect();
+    const padding=96;
+    const width=Math.max(1,maxX-minX+padding*2);
+    const height=Math.max(1,maxY-minY+padding*2);
+    viewport.scale=Math.max(.38,Math.min(1,(screen.width-40)/width,(screen.height-40)/height));
+    selected.clear();
+    ids.forEach(id=>selected.add(id));
+    centerViewportOnWorldPoint({x:(minX+maxX)/2,y:(minY+maxY)/2});
+    render();
+    scheduleViewportSave();
+    return true;
+}
+function videoBreakdownReplacementTaskTitle(frame, stage='combined'){
+    const detail=frame?.videoBreakdown || {};
+    const phase=detail.role==='first_frame' ? '首帧' : '尾帧';
+    const suffix=stage==='character' ? '人物替换（第 1 步）' : stage==='product_after_character' ? '产品替换（第 2 步）' : stage==='product' ? '产品替换' : '首帧替换';
+    return `${detail.shotId || '镜头'} · ${phase}${suffix}`;
+}
+function createSeedanceReplacementGenerator(frame, group, phase, providerId, model, options={}){
+    const stage=String(options.stage || 'combined');
+    const xBase=Number(group?.x || frame.x || 0)+Number(group?.w || 0)+52+phase*920;
+    const x=xBase+(stage==='product_after_character' ? 420 : 0);
+    const gen={
+        id:uid('gen'),type:'generator',title:videoBreakdownReplacementTaskTitle(frame,stage),x,y:Number(frame.y || 0),w:390,
+        apiProvider:providerId,model,ratio:'source',resolution:defaultApiImageResolution(model),quality:'auto',count:1,
+        customRatio:'',customSize:'',customRatioWidth:'',customRatioHeight:'',customWidth:'',customHeight:'',inputs:[],
+        videoBreakdown:{...(frame.videoBreakdown || {}),role:'frame_replacement_task',sourceFrameId:frame.id,replacementPipelineVersion:2,replacementStage:stage,replacementPrompt:String(options.replacementPrompt || ''),dependsOnTaskId:String(options.dependsOnTaskId || '')}
+    };
+    nodes.push(gen);
+    (options.sourceIds || []).filter(Boolean).forEach(sourceId=>connections.push(connectionRecord(sourceId,gen.id)));
+    return gen;
+}
+function createSeedanceFrameReplacementTasks(nodeId){
+    const source=nodes.find(item=>item?.id===nodeId);
+    if(!source) return [];
+    if(!videoAnalysisReplacementRefs(source).length){
+        alert('请先选择我品产品图或人物参考图。');
+        return [];
+    }
+    const runs=Array.isArray(source.videoBreakdownRuns) ? source.videoBreakdownRuns : [];
+    const latest=[...runs].reverse().find(run=>Array.isArray(run?.cards) && run.cards.length);
+    if(!latest){
+        alert('请先运行视频拆解，生成镜头首帧与提示词卡。');
+        return [];
+    }
+    const providerId=imageApiProviders()[0]?.id || '';
+    const model=allImageModels(providerId)[0] || '';
+    const created=[];
+    const remember=task=>{ if(task && !created.some(item=>item.id===task.id)) created.push(task); return task; };
+    latest.cards.forEach(card=>{
+        [card?.first_id].forEach(frameId=>{
+            const frame=nodes.find(item=>item?.id===frameId);
+            if(!frame || !videoBreakdownFrameReplacementSources(frame)) return;
+            const group=nodes.find(item=>item?.id===card?.group_id);
+            const phase=0;
+            const product=videoBreakdownProductReference(frame);
+            const character=videoBreakdownCharacterReference(frame);
+
+            const byStage=stage=>nodes.filter(item=>item?.type==='generator' && item?.videoBreakdown?.sourceFrameId===frame.id && Number(item?.videoBreakdown?.replacementPipelineVersion || 0)===2 && item?.videoBreakdown?.replacementStage===stage).reverse().find(item=>item?.runStatus!=='done');
+            let characterTask=null;
+            let finalTask=null;
+            if(character){
+                const existingCharacter=byStage('character');
+                characterTask=existingCharacter || createSeedanceReplacementGenerator(frame,group,phase,providerId,model,{stage:'character',sourceIds:[frame.id]});
+                if(existingCharacter){
+                    characterTask.videoBreakdown={...(characterTask.videoBreakdown || {}),replacementPipelineVersion:2,replacementStage:'character',replacementPrompt:'',dependsOnTaskId:''};
+                }
+                remember(characterTask);
+            }
+            if(product && characterTask){
+                const existingFinal=byStage('product_after_character');
+                finalTask=existingFinal || createSeedanceReplacementGenerator(frame,group,phase,providerId,model,{
+                    stage:'product_after_character',sourceIds:[frame.id,characterTask.id],dependsOnTaskId:characterTask.id,replacementPrompt:videoBreakdownFrameReplacementPrompt(frame,'product_after_character')
+                });
+                if(existingFinal){
+                    finalTask.videoBreakdown={...(finalTask.videoBreakdown || {}),replacementPipelineVersion:2,replacementStage:'product_after_character',dependsOnTaskId:characterTask.id,replacementPrompt:videoBreakdownFrameReplacementPrompt(frame,'product_after_character')};
+                }
+                remember(finalTask);
+            }else if(product){
+                const existingProduct=byStage('product');
+                finalTask=existingProduct || createSeedanceReplacementGenerator(frame,group,phase,providerId,model,{stage:'product',sourceIds:[frame.id]});
+                if(existingProduct){
+                    finalTask.videoBreakdown={...(finalTask.videoBreakdown || {}),replacementPipelineVersion:2,replacementStage:'product',replacementPrompt:''};
+                }
+                remember(finalTask);
+            }else if(characterTask){
+                finalTask=characterTask;
+            }
+            if(finalTask){
+                frame.videoBreakdown={...(frame.videoBreakdown || {}),replacementTaskId:finalTask.id,...(characterTask ? {characterReplacementTaskId:characterTask.id} : {})};
+            }
+        });
+    });
+    if(!created.length) return [];
+    selected.clear();
+    created.forEach(item=>selected.add(item.id));
+    render();
+    scheduleSave();
+    return created;
+}
+function focusSeedanceReplacementTasks(taskNodes){
+    const targets=(taskNodes || []).filter(Boolean);
+    if(!targets.length || !board) return false;
+    const rects=targets.map(estimatedNodeRect);
+    const minX=Math.min(...rects.map(rect=>rect.x));
+    const minY=Math.min(...rects.map(rect=>rect.y));
+    const maxX=Math.max(...rects.map(rect=>rect.x+rect.w));
+    const maxY=Math.max(...rects.map(rect=>rect.y+rect.h));
+    const screen=board.getBoundingClientRect();
+    const padding=84;
+    viewport.scale=Math.max(.38,Math.min(1,(screen.width-40)/(maxX-minX+padding*2),(screen.height-40)/(maxY-minY+padding*2)));
+    selected.clear();
+    targets.forEach(item=>selected.add(item.id));
+    centerViewportOnWorldPoint({x:(minX+maxX)/2,y:(minY+maxY)/2});
+    render();
+    scheduleViewportSave();
+    return true;
+}
+
+function seedanceReplacementTasksForNode(node){
+    const runs=Array.isArray(node?.videoBreakdownRuns) ? node.videoBreakdownRuns : [];
+    const latest=[...runs].reverse().find(run=>Array.isArray(run?.cards) && run.cards.length);
+    if(!latest) return [];
+    const frameIds=latest.cards.flatMap(card=>[card?.first_id]).filter(Boolean);
+    const frameOrder=new Map(frameIds.map((id,index)=>[String(id),index]));
+    const candidates=nodes.filter(item=>item?.type==='generator' && frameOrder.has(String(item?.videoBreakdown?.sourceFrameId || '')));
+    const pipeline=candidates.filter(item=>Number(item?.videoBreakdown?.replacementPipelineVersion || 0)===2);
+    const ordered=pipeline.length ? pipeline : candidates;
+    const stageOrder=task=>{
+        const stage=String(task?.videoBreakdown?.replacementStage || '');
+        return stage==='character' ? 0 : stage==='product_after_character' ? 1 : 0;
+    };
+    return ordered.sort((left,right)=>{
+        const frameDelta=(frameOrder.get(String(left?.videoBreakdown?.sourceFrameId || '')) || 0)-(frameOrder.get(String(right?.videoBreakdown?.sourceFrameId || '')) || 0);
+        return frameDelta || stageOrder(left)-stageOrder(right);
+    });
+}
+async function runSeedanceFrameReplacementQueue(nodeId){
+    const source=nodes.find(item=>item?.id===nodeId);
+    if(!source) return;
+    if(source.videoFrameReplacementQueue?.state==='running'){
+        alert('\u66ff\u6362\u9996\u5c3e\u5e27\u961f\u5217\u6b63\u5728\u8fd0\u884c\u3002');
+        return;
+    }
+    if(!videoAnalysisReplacementRefs(source).length){
+        alert('\u8bf7\u5148\u9009\u62e9\u6211\u54c1\u4ea7\u54c1\u56fe\u6216\u4eba\u7269\u53c2\u8003\u56fe\u3002');
+        return;
+    }
+    createSeedanceFrameReplacementTasks(nodeId);
+    const tasks=seedanceReplacementTasksForNode(source).filter(task=>task.runStatus!=='done');
+    if(!tasks.length){
+        setStatus('\u5f53\u524d\u955c\u5934\u7684\u66ff\u6362\u9996\u5c3e\u5e27\u5747\u5df2\u751f\u6210\u3002');
+        return;
+    }
+    const queue={state:'running',total:tasks.length,completed:0,failed:0,blocked:0,current:'',startedAt:Date.now()};
+    source.videoFrameReplacementQueue=queue;
+    render();
+    scheduleSave();
+    try{
+        for(const task of tasks){
+            queue.current=task.title || task.id;
+            const dependencyId=String(task?.videoBreakdown?.dependsOnTaskId || '');
+            const dependency=dependencyId ? nodes.find(item=>item?.id===dependencyId) : null;
+            if(dependencyId && (!dependency || dependency.runStatus!=='done' || !generatedImageRefs(dependency).length)){
+                queue.blocked+=1;
+                task.videoBreakdown={...(task.videoBreakdown || {}),queueState:'blocked',queueError:'等待上一步替换任务生成成功。'};
+                render();
+                scheduleSave();
+                continue;
+            }
+            task.videoBreakdown={...(task.videoBreakdown || {}),queueState:'running',queueError:''};
+            render();
+            scheduleSave();
+            try{
+                await runGenerator(task.id,{cascade:true});
+                if(task.runStatus==='failed') throw new Error(task.runError || '\u751f\u56fe\u5931\u8d25');
+                queue.completed+=1;
+                task.videoBreakdown={...(task.videoBreakdown || {}),queueState:'done',queueError:''};
+            }catch(error){
+                queue.failed+=1;
+                task.videoBreakdown={...(task.videoBreakdown || {}),queueState:'failed',queueError:error?.message || String(error)};
+            }
+            render();
+            scheduleSave();
+        }
+        queue.state='completed';
+        queue.finishedAt=Date.now();
+        setStatus(`首帧替换队列完成：${queue.completed} 成功，${queue.failed} 失败，${queue.blocked || 0} 项待处理。`);
+    }finally{
+        if(queue.state==='running') queue.state='stopped';
+        render();
+        scheduleSave();
+    }
+}
+
+function videoBreakdownModelLooksVision(model){
+    return /(vision|(?:^|[\/-])vl(?:[\/-]|$)|internvl|qvq|gpt-4o|gpt-4\.1|gemini|claude)/i.test(String(model || ''));
+}
+function videoBreakdownVisionModel(providerId){
+    return providerChatModels(providerId).find(model => videoBreakdownModelLooksVision(model)) || '';
+}
+function videoBreakdownDefaultConfiguration(){
+    const providers = chatApiProviders();
+    // Preserve the canvas-wide user-managed API route when it is configured.
+    // That route is expected to support multimodal analysis in this workspace.
+    const custom = providers.find(provider => provider.id === 'custom-api');
+    if(custom) return {providerId:custom.id, model:resolveChatModel('', custom.id)};
+    const preferred = providers.map(provider => ({provider, model:videoBreakdownVisionModel(provider.id)})).find(item => item.model);
+    const fallback = providers[0] || {id:'comfly'};
+    return {providerId:preferred?.provider?.id || fallback.id || 'comfly', model:preferred?.model || resolveChatModel('', fallback.id || 'comfly')};
+}
+function videoBreakdownModelSupportsFrames(providerId, model){
+    return String(providerId || '') === 'custom-api' || videoBreakdownModelLooksVision(model);
+}
 function addVideoBreakdownNode(point){
     const p = point || defaultPoint(100, 0);
-    const providerId = chatApiProviders()[0]?.id || 'comfly';
+    const defaults = videoBreakdownDefaultConfiguration();
     return addNode({
         id:uid('video-analysis'),
         type:'llm',
         llmPreset:'seedance_video_breakdown',
         x:p.x,
         y:p.y,
-        llmProvider:providerId,
-        model:resolveChatModel('', providerId),
+        llmProvider:defaults.providerId,
+        model:defaults.model,
         mode:'node',
         systemPrompt:'',
         userInput:'',
         chatInput:'',
         messages:[],
         analysisVideos:[],
+        analysisProductImages:[],
+        analysisCharacterImages:[],
+        videoShotLimit:72, videoGenerationMode:'first-frame',
+        videoMaxSegmentSeconds:8,
+        videoSceneThreshold:0.40,
+        videoSegmentStrategy:'shot-first',
+        videoBreakdownShots:[],
+        videoBreakdownDiagnostics:{},
+        videoBreakdownRuns:[],
         outputText:'',
         llmInputHeight:110,
+        llmOutputHeight:260,
+        running:false
+    });
+}
+function addVideoScriptRewriteNode(point){
+    const p = point || defaultPoint(100, 0);
+    const defaults = videoBreakdownDefaultConfiguration();
+    return addNode({
+        id:uid('video-script'),
+        type:'llm',
+        llmPreset:'seedance_video_script_rewrite',
+        x:p.x,
+        y:p.y,
+        llmProvider:defaults.providerId,
+        model:defaults.model,
+        mode:'node',
+        systemPrompt:'',
+        userInput:'请说明仿写方向、需要植入的产品名称与基础信息、核心卖点、使用场景，以及必须避开的表达；若资料不足请列为待确认。',
+        chatInput:'',
+        messages:[],
+        analysisVideos:[],
+        analysisProductImages:[],
+        videoShotLimit:72,
+        videoGenerationMode:'first-frame',
+        videoMaxSegmentSeconds:8,
+        videoSceneThreshold:0.40,
+        videoSegmentStrategy:'shot-first',
+        videoBreakdownShots:[],
+        videoBreakdownDiagnostics:{},
+        videoBreakdownRuns:[],
+        videoScriptAnalysis:null,
+        videoScriptAnalysisShots:[],
+        videoScriptAnalysisRuns:[],
+        videoScriptRewriteRuns:[],
+        outputText:'',
+        llmInputHeight:130,
         llmOutputHeight:260,
         running:false
     });
@@ -3968,8 +5230,15 @@ function geminiWebVideoTaskPayload(node){
         if(ref?.url && ref.url === endRef?.url) return '\u5c3e\u5e27';
         return String(ref?.role || '').trim() || '\u53c2\u8003\u56fe';
     };
-    const connectedPrompt = sources.map(source => String(source.prompt || '').trim()).filter(Boolean).join('\n\n');
-    const brief = [String(node.geminiBrief || '').trim(), connectedPrompt].filter(Boolean).join('\n\n').slice(0, 6000);
+    // Image/video source nodes can provide references, but their generated
+    // output must never be merged into the Gemini prompt body.
+    const promptSourceTypes = new Set(['prompt','groupPrompt','promptGroup']);
+    const connectedPrompt = sources
+        .filter(source => promptSourceTypes.has(String(source?.type || '')))
+        .map(source => String(source.prompt || '').trim())
+        .filter(Boolean)
+        .join('\n\n');
+    const manualBrief = String(node.geminiBrief || '').trim();
     const duration = Math.max(2, Math.min(15, Number(node.geminiDuration || 8) || 8));
     const aspectRatio = String(node.geminiAspectRatio || '9:16').trim() || '9:16';
     const referenceNames = refs.map((ref, index) => `${index + 1}. ${roleForReference(ref)}\uff1a${ref.name || (mediaKindForRef(ref) === 'video' ? '\u89c6\u9891\u53c2\u8003' : '\u56fe\u7247\u53c2\u8003')}`).join('\uff1b');
@@ -3977,7 +5246,10 @@ function geminiWebVideoTaskPayload(node){
         startRef ? `\u9996\u5e27\u53c2\u8003\uff1a${startRef.name || '\u56fe\u7247 1'}\uff0c\u4ee5\u5176\u4f5c\u4e3a\u8d77\u59cb\u6784\u56fe\u3001\u4e3b\u4f53\u4f4d\u7f6e\u4e0e\u4ea7\u54c1\u72b6\u6001\u7684\u4f9d\u636e\u3002` : '\u9996\u5e27\uff1a\u672a\u8fde\u63a5\u56fe\u7247\u3002',
         endRef ? `\u5c3e\u5e27\u53c2\u8003\uff1a${endRef.name || '\u56fe\u7247 2'}\uff0c\u4ee5\u5176\u4f5c\u4e3a\u955c\u5934\u7ed3\u675f\u753b\u9762\u4e0e\u4ea7\u54c1\u72b6\u6001\u7684\u4f9d\u636e\u3002` : '\u5c3e\u5e27\uff1a\u672a\u5355\u72ec\u8fde\u63a5\uff0c\u4fdd\u6301\u9996\u5e27\u4e3b\u4f53\u4e0e\u753b\u9762\u8fde\u7eed\u6027\u3002'
     ].join(' ');
-    const prompt = [
+    // Keep the handoff prompt exactly as entered or connected. References are
+    // delivered separately, so no generated preamble is needed here.
+    const prompt = (connectedPrompt || manualBrief).slice(0, 6000);
+    /* const generatedPrompt = [
         `\u751f\u6210\u4e00\u6761 ${duration} \u79d2\u3001${aspectRatio} \u7684\u7535\u5546\u4ea7\u54c1\u5c55\u793a\u77ed\u89c6\u9891\u3002`,
         `\u4efb\u52a1\u76ee\u6807\uff1a${brief || '\u7a81\u51fa\u4ea7\u54c1\u5356\u70b9\u4e0e\u4f7f\u7528\u573a\u666f\u3002'}`,
         frameRule,
@@ -3986,8 +5258,8 @@ function geminiWebVideoTaskPayload(node){
         '\u955c\u5934\u8981\u6c42\uff1a\u4e00\u4e2a\u4e3b\u4f53\u3001\u4e00\u4e2a\u8fde\u8d2f\u955c\u5934\uff0c\u955c\u5934\u7f13\u6162\u63a8\u8fdb\u6216\u8f7b\u5fae\u73af\u7ed5\uff1b\u4ea7\u54c1\u59cb\u7ec8\u6e05\u6670\u3001\u5b8c\u6574\u3001\u6bd4\u4f8b\u7a33\u5b9a\u3002',
         '\u9650\u5236\uff1a\u4e0d\u8981\u65b0\u589e\u4ea7\u54c1\u6216\u5305\u88c5\uff0c\u4e0d\u8981\u7be1\u6539\u54c1\u724c\u6807\u8bc6\uff0c\u4e0d\u8981\u751f\u6210\u4e0d\u6e05\u6670\u6216\u9519\u8bef\u6587\u5b57\uff0c\u4e0d\u8981\u51fa\u73b0\u591a\u4f59\u624b\u90e8\u3001\u4eba\u7269\u6216\u955c\u5934\u8df3\u53d8\u3002',
         '\u8f93\u51fa\uff1a\u65e0\u5b57\u5e55\u3001\u65e0\u914d\u97f3\u3001\u65e0\u989d\u5916 logo\u3002'
-    ].join('\n\n');
-    return {sources, refs, imageRefs, startRef, endRef, roleForReference, prompt, duration, aspectRatio};
+    ].join('\n\n'); */
+    return {sources, refs, imageRefs, startRef, endRef, roleForReference, prompt, hasConnectedPrompt:Boolean(connectedPrompt), duration, aspectRatio};
 }
 async function copyGeminiWebVideoPrompt(nodeId){
     const node = nodes.find(item => item.id === nodeId);
@@ -4144,6 +5416,20 @@ function addGeneratorNode(point){
     const providerId = imageApiProviders()[0]?.id || '';
     const model = allImageModels(providerId)[0] || '';
     return addNode({id:uid('gen'), type:'generator', x:p.x, y:p.y, apiProvider:providerId, model, ratio:'square', resolution:defaultApiImageResolution(model), quality:'auto', count:1, customRatio:'', customSize:'', customRatioWidth:'', customRatioHeight:'', customWidth:'', customHeight:'', inputs:[]});
+}
+function addGeminiImageGeneratorNode(point){
+    const config = geminiCliImageProviderConfig();
+    if(config.error){
+        showErrorModal(config.error, '无法创建 Gemini 生图节点');
+        return null;
+    }
+    const p = point || defaultPoint(120, 0);
+    return addNode({
+        id:uid('gemini-image'), type:'generator', title:'Gemini 生图', x:p.x, y:p.y,
+        apiProvider:config.provider, model:config.model, ratio:'square', resolution:defaultApiImageResolution(config.model), quality:'auto', count:1,
+        customRatio:'', customSize:'', customRatioWidth:'', customRatioHeight:'', customWidth:'', customHeight:'', inputs:[],
+        geminiCliImageNode:true
+    });
 }
 function addMsGenNode(point){
     const p = point || defaultPoint(140, 0);
@@ -4871,6 +6157,13 @@ function openCreateMenu(clientX, clientY){
         void openOpportunityNodeSelector(null, 'system', menuPoint);
         return;
     }
+    const dataCanvas = isDataCanvas();
+    const dataTypes = new Set(['image','data-import','hermes-agent','data-hermes-jd','data-hermes-tmall','data-hermes-xiaohongshu','output']);
+    createMenu.querySelectorAll('.menu-btn').forEach(button => {
+        const match = String(button.getAttribute('onclick') || '').match(/menuAdd\('([^']+)'\)/);
+        const type = match?.[1] || '';
+        button.hidden = dataCanvas ? !dataTypes.has(type) : button.classList.contains('data-canvas-menu');
+    });
     createMenu.style.left = `${clientX}px`;
     createMenu.style.top = `${clientY}px`;
     createMenu.classList.add('open');
@@ -4884,6 +6177,14 @@ function closeCreateMenu(){
 function linkCreateOptions(state){
     const node = nodes.find(n => n.id === state?.originId);
     if(!node) return [];
+    if(isDataCanvas() && state.originKind === 'out' && ['image','group','output'].includes(node.type)){
+        return [
+            {type:'hermes-agent', label:'Hermes 数据分析员', icon:'briefcase-business'},
+            {type:'data-hermes-jd', label:'京东日常分析', icon:'chart-no-axes-combined'},
+            {type:'data-hermes-tmall', label:'天猫日常分析', icon:'chart-line'},
+            {type:'data-hermes-xiaohongshu', label:'小红书日常分析', icon:'chart-bar-big'}
+        ];
+    }
     if(state.originKind === 'out' && isOpportunityMaterialCard(node)) return opportunityMaterialNodeOptions();
     if(state.originKind === 'out'){
         if(['image','prompt','loop','group','promptGroup','llm','output'].includes(node.type)){
@@ -4896,7 +6197,12 @@ function linkCreateOptions(state){
                 {type:'video', label:tr('canvas.videoGenerateNode'), icon:'clapperboard'},
                 {type:'detail-preview', label:'\u8be6\u60c5\u9875\u62fc\u63a5\u9884\u89c8', icon:'gallery-vertical-end'},
                 {type:'gemini-web-video', label:'Gemini 网页视频任务', icon:'sparkles'},
-                ...(node.type === 'output' ? [] : [{type:'llm', label:'LLM', icon:'message-square-text'}, {type:'hermes-agent', label:'Hermes', icon:'briefcase-business'}, {type:'videoAnalysis', label:'视频拆解', icon:'scan-video'}])
+                ...(node.type === 'output' ? [] : [
+                    {type:'llm', label:'LLM', icon:'message-square-text'},
+                    {type:'hermes-agent', label:'Hermes', icon:'briefcase-business'},
+                    {type:'videoAnalysis', label:'Seedance 2.0 视频拆解', icon:'scan-video'},
+                    ...(supportsVideoScriptRewrite() ? [{type:'videoScriptRewrite', label:'视频脚本分析与仿写', icon:'script'}] : [])
+                ])
             ];
         }
         return [];
@@ -4930,7 +6236,8 @@ function openLinkCreateMenu(originId, originKind, clientX, clientY){
     if(!options.length) return false;
     linkCreateState = state;
     createMenu.classList.remove('open');
-    const materialOrigin = state.originKind === 'out' && isOpportunityMaterialCard(node);
+    const originNode = nodes.find(node => node.id === originId);
+    const materialOrigin = state.originKind === 'out' && isOpportunityMaterialCard(originNode);
     const heading = materialOrigin ? '<div class="menu-section-title">选择要创建的节点类型</div>' : '';
     linkCreateMenu.innerHTML = heading + options.map(opt => `<button class="menu-btn" data-link-create="${escapeAttr(opt.type)}"><i data-lucide="${escapeAttr(opt.icon)}" class="w-4 h-4"></i><span>${escapeHtml(opt.label)}</span></button>`).join('');
     linkCreateMenu.style.left = `${clientX}px`;
@@ -5314,6 +6621,7 @@ function createLinkedNode(type){
     }
 }
 function createNodeByType(type, point){
+    if(type === 'data-import'){ openDataCanvasImporter(point); return null; }
     if(type === 'image') return addImageNode(point);
     if(type === 'prompt') return addPromptNode(point);
     if(type === 'loop') return addLoopNode(point);
@@ -5321,7 +6629,12 @@ function createNodeByType(type, point){
     if(type === 'llm') return addLLMNode(point);
     if(type === 'hermes-agent') return addHermesAgentNode(point);
     if(type === 'videoAnalysis') return addVideoBreakdownNode(point);
+    if(type === 'videoScriptRewrite' && supportsVideoScriptRewrite()) return addVideoScriptRewriteNode(point);
+    if(type === 'data-hermes-jd') return addDataHermesNode(point, 'jd');
+    if(type === 'data-hermes-tmall') return addDataHermesNode(point, 'tmall');
+    if(type === 'data-hermes-xiaohongshu') return addDataHermesNode(point, 'xiaohongshu');
     if(type === 'gemini-web-video') return addGeminiWebVideoTaskNode(point);
+    if(type === 'gemini-image') return addGeminiImageGeneratorNode(point);
     if(type === 'generator') return addGeneratorNode(point);
     if(type === 'msgen') return addMsGenNode(point);
     if(type === 'video') return addVideoNode(point);
@@ -5362,7 +6675,7 @@ function restoreCanvasToolbarCardDropOverlay(){
     dropOverlay.classList.remove('active');
     if(dropOverlay.dataset.canvasToolCardHint !== '1') return;
     delete dropOverlay.dataset.canvasToolCardHint;
-    dropOverlay.textContent = isSaimaManualWorkflow() ? 'Word / Excel / PDF / Images' : tr('canvas.dropImage');
+    dropOverlay.textContent = isDataCanvas() ? '拖放表格、Word、PDF 或图片佐证' : (isSaimaManualWorkflow() ? 'Word / Excel / PDF / Images' : tr('canvas.dropImage'));
 }
 function createCanvasToolbarCard(type, point){
     if(type === 'opportunity-processor') return openOpportunityProcessorPicker(null, point);
@@ -5406,15 +6719,16 @@ function bindCanvasToolbarCardDrag(button, type){
 function bindCanvasToolbarCardDrags(root=document){
     root.querySelectorAll?.('[data-canvas-tool-card]').forEach(button => bindCanvasToolbarCardDrag(button, button.dataset.canvasToolCard));
 }
-function canvasToolbarWorkspaceId(){ return isProductOpportunityWorkflow() ? 'product-opportunity' : 'default'; }
+function canvasToolbarWorkspaceId(){ return isDataCanvas() ? 'data' : (isProductOpportunityWorkflow() ? 'product-opportunity' : 'default'); }
 function canvasToolbarToolIds(workspaceId=canvasToolbarWorkspaceId()){
+    if(workspaceId === 'data') return [...CANVAS_TOOLBAR_DATA_TOOL_IDS];
     return workspaceId === 'product-opportunity'
         ? [...CANVAS_TOOLBAR_GENERIC_TOOL_IDS, ...CANVAS_TOOLBAR_OPPORTUNITY_TOOL_IDS]
         : [...CANVAS_TOOLBAR_GENERIC_TOOL_IDS];
 }
 function defaultCanvasToolbarLayout(workspaceId=canvasToolbarWorkspaceId()){
     return {
-        quick:[...CANVAS_TOOLBAR_GENERIC_TOOL_IDS],
+        quick:workspaceId === 'data' ? [...CANVAS_TOOLBAR_DATA_TOOL_IDS] : [...CANVAS_TOOLBAR_GENERIC_TOOL_IDS],
         opportunity:workspaceId === 'product-opportunity' ? [...CANVAS_TOOLBAR_OPPORTUNITY_TOOL_IDS] : []
     };
 }
@@ -5484,8 +6798,13 @@ function applyCanvasToolbarLayout(){
     if(!quickZone) return;
     const workspaceId = canvasToolbarWorkspaceId();
     const layout = readCanvasToolbarLayout(workspaceId);
+    const allowedTools = new Set(canvasToolbarToolIds(workspaceId));
     const opportunityZone = document.getElementById('opportunityToolShelf');
-    document.querySelectorAll('[data-canvas-tool-card]').forEach(button => canvasToolbarToolRegistry.set(button.dataset.canvasToolCard, button));
+    document.querySelectorAll('[data-canvas-tool-card]').forEach(button => {
+        const type = button.dataset.canvasToolCard;
+        canvasToolbarToolRegistry.set(type, button);
+        button.hidden = !allowedTools.has(type);
+    });
     const toolElements = new Map(canvasToolbarToolRegistry);
     if(workspaceId === 'product-opportunity') toolElements.set('opportunity-text', ensureOpportunityTextToolbarButton());
     else document.getElementById('opportunityTextToolbarTool')?.remove();
@@ -5550,12 +6869,18 @@ function bindCanvasToolbarLayoutDropZone(zone, zoneName){
 }function menuAdd(type){
     closeCreateMenu();
     if(type === 'image') addImageNode(menuPoint);
+    if(type === 'data-import') openDataCanvasImporter(menuPoint);
     if(type === 'prompt') addPromptNode(menuPoint);
     if(type === 'loop') addLoopNode(menuPoint);
     if(type === 'llm') addLLMNode(menuPoint);
     if(type === 'hermes-agent') addHermesAgentNode(menuPoint);
+    if(type === 'data-hermes-jd') addDataHermesNode(menuPoint, 'jd');
+    if(type === 'data-hermes-tmall') addDataHermesNode(menuPoint, 'tmall');
+    if(type === 'data-hermes-xiaohongshu') addDataHermesNode(menuPoint, 'xiaohongshu');
     if(type === 'videoAnalysis') addVideoBreakdownNode(menuPoint);
+    if(type === 'videoScriptRewrite' && supportsVideoScriptRewrite()) addVideoScriptRewriteNode(menuPoint);
     if(type === 'gemini-web-video') addGeminiWebVideoTaskNode(menuPoint);
+    if(type === 'gemini-image') addGeminiImageGeneratorNode(menuPoint);
     if(type === 'generator') addGeneratorNode(menuPoint);
     if(type === 'msgen') addMsGenNode(menuPoint);
     if(type === 'video') addVideoNode(menuPoint);
@@ -5586,12 +6911,40 @@ function mediaKindForUpload(file){
     if(type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac)(\?|$)/.test(name)) return 'audio';
     return 'image';
 }
+const DATA_SPREADSHEET_EXT_RE = /\.(xlsx|xls|xlsm|csv|tsv)(\?|#|$)/i;
+const DATA_DOCUMENT_EXT_RE = /\.(pdf|doc|docx|md|markdown|txt|rtf|yaml|yml)(\?|#|$)/i;
+function dataCanvasFileKind(fileOrUrl){
+    const name = String(typeof fileOrUrl === 'string' ? fileOrUrl : fileOrUrl?.name || '').toLowerCase();
+    const type = String(typeof fileOrUrl === 'string' ? '' : fileOrUrl?.type || '').toLowerCase();
+    if(DATA_SPREADSHEET_EXT_RE.test(name) || /(?:spreadsheet|excel|csv)/.test(type)) return 'spreadsheet';
+    if(DATA_DOCUMENT_EXT_RE.test(name) || /(?:pdf|word|document|markdown|plain)/.test(type)) return 'document';
+    if(type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|tiff?|avif|heic|heif)(\?|#|$)/.test(name)) return 'image';
+    return mediaKindForUpload(typeof fileOrUrl === 'string' ? {name:fileOrUrl} : fileOrUrl);
+}
+function isDataCanvasImportFile(file){
+    return ['image','spreadsheet','document'].includes(dataCanvasFileKind(file));
+}
+function openDataCanvasImporter(point){
+    if(!ensureCanvas()) return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = '.xlsx,.xls,.xlsm,.csv,.tsv,.doc,.docx,.pdf,.md,.markdown,.txt,.rtf,.yaml,.yml,image/*';
+    input.onchange = async () => {
+        const files = [...(input.files || [])];
+        if(!files.length) return;
+        try { await uploadMediaFiles(files, point || defaultPoint(-120, 0), false, {group:true, dataImport:true}); }
+        catch(error) { showErrorModal(error?.message || String(error), '导入数据失败'); }
+    };
+    input.click();
+}
 function isOpportunityImportFile(file){
     const name=String(file?.name || '').toLowerCase();
     return /\.(jpe?g|png|webp|gif|bmp|tiff?|avif|heic|heif|pdf|docx?|xls[xm]?|csv|txt|md|markdown|json)$/.test(name);
 }
 function opportunityFilesFromDataTransfer(dataTransfer){return [...(dataTransfer?.files || [])].filter(isOpportunityImportFile);}
 function isSupportedUploadFile(file){
+    if(isDataCanvas()) return isDataCanvasImportFile(file);
     const type = String(file?.type || '').toLowerCase();
     const name = String(file?.name || '').toLowerCase();
     return type.startsWith('image/') || type.startsWith('video/') || type.startsWith('audio/')
@@ -5632,10 +6985,12 @@ function isTextUrl(url){
 }
 function mediaKindForRef(ref){
     const kind = String(ref?.kind || ref?.mediaKind || '').toLowerCase();
-    if(['video','audio','image','text','file'].includes(kind)) return kind;
+    if(['video','audio','image','text','file','spreadsheet','document'].includes(kind)) return kind;
     const url = String(ref?.url || ref || '');
     if(isVideoUrl(url)) return 'video';
     if(isAudioUrl(url)) return 'audio';
+    if(DATA_SPREADSHEET_EXT_RE.test(url)) return 'spreadsheet';
+    if(DATA_DOCUMENT_EXT_RE.test(url)) return 'document';
     if(isTextUrl(url)) return 'text';
     return 'image';
 }
@@ -5797,12 +7152,16 @@ function mediaKindForNode(node){
     if(node?.mediaKind) return node.mediaKind;
     if(isVideoUrl(node?.url)) return 'video';
     if(isAudioUrl(node?.url)) return 'audio';
+    if(DATA_SPREADSHEET_EXT_RE.test(String(node?.url || ''))) return 'spreadsheet';
+    if(DATA_DOCUMENT_EXT_RE.test(String(node?.url || ''))) return 'document';
     return 'image';
 }
 function nodeTitleForMedia(node){
     const kind = mediaKindForNode(node);
     if(kind === 'video') return 'Video';
     if(kind === 'audio') return 'Audio';
+    if(kind === 'spreadsheet') return 'Data';
+    if(kind === 'document') return 'Document';
     return 'Image';
 }
 const IMAGE_DROP_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
@@ -6769,11 +8128,264 @@ function opportunityHtmlReportUrl(result){
     const stored=String(result?.data?.htmlReportUrl || '').trim();if(/^\/api\/hermes-agent\/tasks\/hermes_[a-f0-9]{32}\/report\.html$/.test(stored))return stored;const taskId=String(result?.data?.hermesTaskId || '').trim();return /^hermes_[a-f0-9]{32}$/.test(taskId) ? `/api/hermes-agent/tasks/${taskId}/report.html` : '';
 }
 function openOpportunityHtmlReport(result){
-    const url=opportunityHtmlReportUrl(result);if(!url)return;document.getElementById('opportunityHtmlReportReader')?.remove();const reader=document.createElement('aside');reader.id='opportunityHtmlReportReader';reader.className='opportunity-result-reader';reader.setAttribute('role','dialog');reader.setAttribute('aria-modal','false');reader.style.width='min(980px,calc(100vw - 40px))';const header=document.createElement('header');const copy=document.createElement('div');const title=document.createElement('h2');title.textContent=result.title || '\u62a5\u544a';const hint=document.createElement('p');hint.textContent='\u62a5\u544a\u4ec5\u4f7f\u7528\u5f53\u524d\u8fd0\u884c\u7684\u56de\u4f20\u5185\u5bb9\uff0c\u4e0d\u4f1a\u4fee\u6539\u539f\u7d20\u6750\u3002';copy.append(title,hint);const close=document.createElement('button');close.type='button';close.title='\u5173\u95ed';close.setAttribute('aria-label','\u5173\u95ed');close.innerHTML='<i data-lucide="x" class="w-5 h-5"></i>';header.append(copy,close);const frame=document.createElement('iframe');frame.title=title.textContent;frame.src=url;frame.setAttribute('sandbox','');frame.setAttribute('referrerpolicy','no-referrer');frame.style.cssText='display:block;width:100%;height:calc(100vh - 138px);border:0;background:#f5f7fb';reader.append(header,frame);const dismiss=()=>{window.removeEventListener('keydown',onKey);reader.remove();};const onKey=event=>{if(event.key==='Escape')dismiss();};close.addEventListener('click',dismiss);window.addEventListener('keydown',onKey);document.body.appendChild(reader);refreshIcons();
+    const url=opportunityHtmlReportUrl(result);if(!url)return;
+    const source=hermesReportSourceNode(result);
+    const isDataDashboard=source && activeHermesProfileId(source.hermesProfile)==='dataops';
+    document.getElementById('opportunityHtmlReportReader')?.remove();
+    const reader=document.createElement('aside');reader.id='opportunityHtmlReportReader';reader.className='opportunity-result-reader';reader.setAttribute('role','dialog');reader.setAttribute('aria-modal','false');reader.style.width='min(980px,calc(100vw - 40px))';
+    if(isDataDashboard){reader.classList.add('data-dashboard-reader');reader.style.width='min(1520px,calc(100vw - 40px))';}
+    const header=document.createElement('header');const copy=document.createElement('div');const title=document.createElement('h2');title.textContent=result.title || '\u62a5\u544a';const hint=document.createElement('p');hint.textContent=isDataDashboard ? '\u6570\u636e\u770b\u677f\u53ea\u5c55\u793a\u672c\u6b21\u8fd0\u884c\u7684\u53ef\u8ffd\u6eaf\u7ed3\u679c\uff1b\u7f3a\u5931\u5b57\u6bb5\u4e0d\u4f1a\u88ab\u8865\u9020\u3002' : '\u62a5\u544a\u4ec5\u4f7f\u7528\u5f53\u524d\u8fd0\u884c\u7684\u56de\u4f20\u5185\u5bb9\uff0c\u4e0d\u4f1a\u4fee\u6539\u539f\u7d20\u6750\u3002';copy.append(title,hint);
+    const actions=document.createElement('div');actions.className='opportunity-result-reader-actions';
+    if(source && activeHermesProfileId(source.hermesProfile)==='dataops'){
+        const followup=document.createElement('button');followup.type='button';followup.className='secondary-btn';followup.textContent='\u8ffd\u95ee\u5206\u6790';followup.onclick=()=>{reader.remove();openOpportunityResultReader(result,{forceMarkdown:true});const markdownReader=document.getElementById('opportunityResultReader');const content=markdownReader?.querySelector('.opportunity-result-reader-content');if(markdownReader && content)openHermesFollowupDrawer(result,markdownReader,content);};actions.appendChild(followup);
+    }
+    const close=document.createElement('button');close.type='button';close.title='\u5173\u95ed';close.setAttribute('aria-label','\u5173\u95ed');close.innerHTML='<i data-lucide="x" class="w-5 h-5"></i>';actions.appendChild(close);header.append(copy,actions);
+    const frame=document.createElement('iframe');frame.title=title.textContent;frame.src=url;frame.setAttribute('sandbox','');frame.setAttribute('referrerpolicy','no-referrer');frame.style.cssText='display:block;width:100%;height:calc(100vh - 138px);border:0;background:#f5f7fb';reader.append(header,frame);
+    const dismiss=()=>{window.removeEventListener('keydown',onKey);reader.remove();};const onKey=event=>{if(event.key==='Escape')dismiss();};close.addEventListener('click',dismiss);window.addEventListener('keydown',onKey);document.body.appendChild(reader);refreshIcons();
 }
-function openOpportunityResultReader(result){
-    if(opportunityNodeKind(result)!=='result')return;document.getElementById('opportunityResultReader')?.remove();const reader=document.createElement('aside');reader.id='opportunityResultReader';reader.className='opportunity-result-reader';reader.setAttribute('role','dialog');reader.setAttribute('aria-modal','false');const header=document.createElement('header');const copy=document.createElement('div');const title=document.createElement('h2');title.textContent=result.title || '输出素材阅读';const hint=document.createElement('p');hint.textContent='Markdown 已转换为富文本；原始结果正文不会被修改。';copy.append(title,hint);const close=document.createElement('button');close.type='button';close.title='关闭阅读';close.setAttribute('aria-label','关闭阅读');close.innerHTML='<i data-lucide="x" class="w-5 h-5"></i>';header.append(copy,close);const content=document.createElement('article');content.className='opportunity-result-reader-content';renderOpportunityMarkdownRichText(result.data?.content || '',content);reader.append(header,content);const dismiss=()=>{window.removeEventListener('keydown',onKey);reader.remove();};const onKey=event=>{if(event.key==='Escape')dismiss();};close.addEventListener('click',dismiss);window.addEventListener('keydown',onKey);document.body.appendChild(reader);refreshIcons();
-}function addOpportunityAssetToGroup(asset){
+function hermesReportSourceNode(result){
+    const sourceIds=[
+        result?.data?.hermesSourceNodeId,
+        result?.data?.parentNodeId,
+        result?.parentNodeId
+    ].map(value=>String(value || '').trim()).filter(Boolean);
+    for(const sourceId of sourceIds){
+        const source=nodes.find(node=>node.id===sourceId && node.type==='hermes-agent');
+        if(source)return source;
+    }
+    const incoming=connections.find(edge=>edge.to===result?.id && edge.relation==='produces');
+    return incoming ? nodes.find(node=>node.id===incoming.from && node.type==='hermes-agent') || null : null;
+}
+function hermesFollowupSelection(content){
+    const selection=window.getSelection?.();
+    if(!selection || selection.rangeCount<1 || selection.isCollapsed)return '';
+    const range=selection.getRangeAt(0);
+    if(!content.contains(range.commonAncestorContainer))return '';
+    return String(selection.toString() || '').replace(/\s+/g,' ').trim().slice(0,6000);
+}
+function hermesFollowupTaskText(source,result,scope,question){
+    const baseTask=String(source?.hermesTask || '').trim();
+    const reportTitle=String(result?.title || '\u6570\u636e\u5206\u6790\u62a5\u544a').trim();
+    return [
+        '\u3010\u6570\u636e\u8ffd\u95ee\u5206\u6790\u3011',
+        '\u8fd9\u662f\u5bf9\u65e2\u6709\u5206\u6790\u62a5\u544a\u7684\u6d3e\u751f\u8ffd\u95ee\uff0c\u4e0d\u4fee\u6539\u539f\u62a5\u544a\u3002',
+        `\u539f\u5206\u6790\u4efb\u52a1\uff1a${baseTask || '\uff08\u672a\u8bb0\u5f55\uff09'}`,
+        `\u539f\u62a5\u544a\uff1a${reportTitle}`,
+        `\u8ffd\u95ee\u8303\u56f4\uff1a${scope || '\u6574\u4efd\u62a5\u544a'}`,
+        `\u7528\u6237\u95ee\u9898\uff1a${question}`,
+        '',
+        '\u8bf7\u53ea\u4f7f\u7528\u5f53\u524d\u8fde\u63a5\u7684\u539f\u59cb\u7d20\u6750\u548c\u539f\u62a5\u544a\u4e2d\u53ef\u8ffd\u6eaf\u7684\u4fe1\u606f\u56de\u7b54\u3002\u5982\u679c\u65e0\u6cd5\u7531\u5f53\u524d\u7d20\u6750\u9a8c\u8bc1\uff0c\u8981\u660e\u786e\u6807\u6ce8\u201c\u5f85\u8865\u5145\u201d\uff0c\u4e0d\u4f30\u7b97\u3001\u4e0d\u7f16\u9020\u6570\u503c\u6216\u4f2a\u9020\u56fe\u8868\u3002',
+        '\u8f93\u51fa\u5fc5\u987b\u4f9d\u6b21\u5305\u542b\uff1a1. \u8ffd\u95ee\u8303\u56f4\u4e0e\u6e90\u6570\u636e\u53e3\u5f84\uff1b2. \u53ef\u76f4\u63a5\u8ba1\u7b97\u7684\u6570\u636e\u4e8b\u5b9e\uff1b3. \u57fa\u4e8e\u4e8b\u5b9e\u7684\u89e3\u91ca\uff08\u4e0e\u63a8\u65ad\u5206\u5f00\u6807\u6ce8\uff09\uff1b4. \u7f3a\u53e3\u3001\u5f02\u5e38\u4e0e\u9700\u8981\u6838\u5bf9\u7684\u9879\uff1b5. \u53ef\u6267\u884c\u7684\u5efa\u8bae\u3002\u53ea\u6709\u5728\u503c\u3001\u53e3\u5f84\u3001\u6837\u672c\u9f50\u5168\u65f6\u624d\u53ef\u751f\u6210\u56fe\u8868\u3002'
+    ].join('\n');
+}
+function hermesFollowupContextCards(source,result,scope){
+    const sourceCards=hermesInputCards(source).map(card=>({...card}));
+    const reportContent=String(result?.data?.content || '').trim();
+    const reportCard={
+        id:`${result?.id || 'hermes-result'}-report-context`,
+        type:'analysis_result', media_kind:'analysis_result',
+        is_followup_report:true,
+        name:`\u539f\u62a5\u544a\uff1a${String(result?.title || '\u6570\u636e\u5206\u6790\u62a5\u544a').slice(0,120)}`,
+        text:[
+            `\u539f\u5206\u6790\u4efb\u52a1\uff1a${String(source?.hermesTask || '').trim()}`,
+            `\u539f\u62a5\u544a\u8fd0\u884c ID\uff1a${String(result?.data?.hermesTaskId || '').trim() || '\uff08\u672a\u8bb0\u5f55\uff09'}`,
+            scope ? `\u88ab\u9009\u4e2d\u7684\u8ffd\u95ee\u7247\u6bb5\uff1a${scope}` : `\u539f\u62a5\u544a\u5168\u6587\uff1a${reportContent}`
+        ].filter(Boolean).join('\n\n').slice(0,12000)
+    };
+    return [reportCard,...sourceCards];
+}
+function openLegacyHermesFollowupDrawer(result,reader,content){
+    const source=hermesReportSourceNode(result);
+    if(!source)return;
+    document.getElementById('hermesFollowupDrawer')?.remove();
+    const drawer=document.createElement('section');
+    drawer.id='hermesFollowupDrawer';drawer.className='hermes-followup-drawer';
+    drawer.innerHTML='<div class="hermes-followup-drawer-head"><div><strong>追问分析</strong><span>新结果会作为派生报告保存，原报告不会被覆盖。</span></div><button type="button" aria-label="关闭追问">×</button></div>'
+        + '<div class="hermes-followup-provenance"><b>已继承</b><span>原始连接素材、原任务、当前报告与运行版本。</span><small class="hermes-followup-selection">范围：整份报告（可先在报告正文中选中一段）</small></div>'
+        + '<div class="hermes-followup-presets"><button type="button" data-followup-preset="为什么这项指标发生变化？">变化原因</button><button type="button" data-followup-preset="按商品、SKU、渠道和日期拆分对比。">拆分对比</button><button type="button" data-followup-preset="核对指标口径、异常值、样本量和数据缺口。">核对口径</button><button type="button" data-followup-preset="请展示关键明细或样本，并说明其对结论的影响。">查看明细</button></div>'
+        + '<label class="hermes-followup-field">问题<textarea placeholder="例如：为什么这个 SKU 的转化下降？请按日期和流量来源拆分。"></textarea></label>'
+        + '<label class="hermes-followup-lock"><input type="checkbox" checked> 锁定当前报告片段与数据快照</label>'
+        + '<div class="hermes-followup-actions"><button type="button" class="secondary-btn" data-followup-cancel>取消</button><button type="button" class="primary-btn" data-followup-submit>开始追问</button></div>';
+    const refreshScope=()=>{
+        const selectedText=hermesFollowupSelection(content);
+        drawer.dataset.scope=selectedText;
+        const label=drawer.querySelector('.hermes-followup-selection');
+        if(label)label.textContent=selectedText ? `范围：已选 ${Math.min(selectedText.length,6000)} 字` : '范围：整份报告（可先在报告正文中选中一段）';
+    };
+    content.addEventListener('mouseup',refreshScope);
+    content.addEventListener('keyup',refreshScope);
+    refreshScope();
+    const close=()=>{content.removeEventListener('mouseup',refreshScope);content.removeEventListener('keyup',refreshScope);drawer.remove();};
+    drawer.querySelector('.hermes-followup-drawer-head button').onclick=close;
+    drawer.querySelector('[data-followup-cancel]').onclick=close;
+    drawer.querySelectorAll('[data-followup-preset]').forEach(button=>button.onclick=()=>{
+        const field=drawer.querySelector('textarea');
+        field.value=button.dataset.followupPreset || '';
+        field.focus();
+    });
+    drawer.querySelector('[data-followup-submit]').onclick=()=>{
+        refreshScope();
+        const question=String(drawer.querySelector('textarea').value || '').trim();
+        if(!question){drawer.querySelector('textarea').focus();return;}
+        const locked=Boolean(drawer.querySelector('.hermes-followup-lock input').checked);
+        const selectedScope=locked ? String(drawer.dataset.scope || '').trim() : '';
+        const task=hermesFollowupTaskText(source,result,selectedScope,question);
+        const followup={parentOutputId:result.id,question,scope:selectedScope || '\u6574\u4efd\u62a5\u544a',locked,dataSnapshotAt:new Date().toISOString()};
+        close();
+        void runHermesAgentNode(source.id,{task,contextCards:hermesFollowupContextCards(source,result,selectedScope),followup});
+    };
+    document.body.appendChild(drawer);
+    refreshIcons();
+}
+function openHermesFollowupDrawer(result,reader,content){
+    const source=hermesReportSourceNode(result);
+    if(!source){
+        alert('无法定位这份报告对应的 Hermes 数据分析节点，请刷新画布后重试。');
+        return;
+    }
+    document.getElementById('hermesFollowupDrawer')?.remove();
+    const drawer=document.createElement('section');
+    drawer.id='hermesFollowupDrawer';
+    drawer.className='hermes-followup-drawer';
+    drawer.innerHTML=`
+        <div class="hermes-followup-drawer-head">
+            <div><strong>追问分析</strong><span>新结果会作为派生报告保存，原报告不会被覆盖。</span></div>
+            <button type="button" aria-label="关闭追问">×</button>
+        </div>
+        <div class="hermes-followup-provenance">
+            <b>已继承</b><span>原始连接素材、原任务、当前报告与运行版本。</span>
+            <small class="hermes-followup-selection">范围：整份报告（可先在报告正文中选中一段）</small>
+        </div>
+        <div class="hermes-followup-presets">
+            <button type="button" data-followup-preset="为什么这项指标发生变化？请按日期、商品或渠道拆分并给出可核对依据。">变化原因</button>
+            <button type="button" data-followup-preset="请按商品、SKU、渠道和日期拆分对比，说明差异来自哪里。">拆分对比</button>
+            <button type="button" data-followup-preset="请核对指标口径、异常值、样本量和数据缺口，并说明结论的可信范围。">核对口径</button>
+            <button type="button" data-followup-preset="请展示关键明细或样本，并说明它们对当前结论的影响。">查看明细</button>
+        </div>
+        <label class="hermes-followup-field">问题<textarea placeholder="例如：为什么这个 SKU 的转化下降？请按日期和流量来源拆分。"></textarea></label>
+        <label class="hermes-followup-lock"><input type="checkbox" checked> 锁定当前报告片段与数据快照</label>
+        <div class="hermes-followup-actions"><button type="button" class="secondary-btn" data-followup-cancel>取消</button><button type="button" class="primary-btn" data-followup-submit>开始追问</button></div>`;
+    const refreshScope=()=>{
+        const selectedText=hermesFollowupSelection(content);
+        drawer.dataset.scope=selectedText;
+        const label=drawer.querySelector('.hermes-followup-selection');
+        if(label)label.textContent=selectedText
+            ? `范围：已选 ${Math.min(selectedText.length,6000)} 字`
+            : '范围：整份报告（可先在报告正文中选中一段）';
+    };
+    content.addEventListener('mouseup',refreshScope);
+    content.addEventListener('keyup',refreshScope);
+    const close=()=>{
+        content.removeEventListener('mouseup',refreshScope);
+        content.removeEventListener('keyup',refreshScope);
+        drawer.remove();
+    };
+    drawer.querySelector('.hermes-followup-drawer-head button').onclick=close;
+    drawer.querySelector('[data-followup-cancel]').onclick=close;
+    drawer.querySelectorAll('[data-followup-preset]').forEach(button=>button.onclick=()=>{
+        const field=drawer.querySelector('textarea');
+        field.value=button.dataset.followupPreset || '';
+        field.focus();
+    });
+    drawer.querySelector('[data-followup-submit]').onclick=()=>{
+        refreshScope();
+        const question=String(drawer.querySelector('textarea').value || '').trim();
+        if(!question){drawer.querySelector('textarea').focus();return;}
+        const locked=Boolean(drawer.querySelector('.hermes-followup-lock input').checked);
+        const selectedScope=locked ? String(drawer.dataset.scope || '').trim() : '';
+        const task=hermesFollowupTaskText(source,result,selectedScope,question);
+        const followup={parentOutputId:result.id,question,scope:selectedScope || '整份报告',locked,dataSnapshotAt:new Date().toISOString()};
+        const submittedAt=Date.now();
+        close();
+        setHermesFollowupProgress(reader,'追问已提交，正在调用 Hermes 分析；完成后会自动打开新的派生报告。','running');
+        void runHermesAgentNode(source.id,{task,contextCards:hermesFollowupContextCards(source,result,selectedScope),followup}).then(()=>{
+            const taskId=String(source.hermesTaskId || '').trim();
+            const output=[...nodes].reverse().find(item=>{
+                if(opportunityNodeKind(item)!=='result' || !item.data?.isFollowup || item.data?.parentResultId!==result.id)return false;
+                if(taskId)return String(item.data?.hermesTaskId || '')===taskId;
+                return Date.parse(item.createdAt || 0)>=submittedAt-2000;
+            });
+            if(output){
+                setHermesFollowupProgress(reader,'追问分析已完成，正在打开派生报告。','success');
+                setTimeout(()=>{reader.remove();selected.clear();selected.add(output.id);focusCanvasNode(output.id);refreshSelectionVisuals();render();openOpportunityResultReader(output);},180);
+                return;
+            }
+            setHermesFollowupProgress(reader,source.hermesError ? `追问分析失败：${source.hermesError}` : '追问分析未返回结果，请稍后重试或在 Hermes 会话中继续排查。','error');
+        }).catch(error=>setHermesFollowupProgress(reader,`追问分析失败：${error?.message || error || '未知错误'}`,'error'));
+    };
+    document.body.appendChild(drawer);
+    refreshScope();
+    refreshIcons();
+}
+function setHermesFollowupProgress(reader,message,state='running'){
+    if(!reader || !reader.isConnected)return;
+    let progress=reader.querySelector('.hermes-followup-progress');
+    if(!progress){
+        progress=document.createElement('div');
+        progress.className='hermes-followup-progress';
+        const content=reader.querySelector('.opportunity-result-reader-content');
+        if(content)content.prepend(progress);else reader.appendChild(progress);
+    }
+    progress.dataset.state=state;
+    progress.textContent=String(message || '');
+}
+function openOpportunityResultReader(result, options={}){
+    if(opportunityNodeKind(result)!=='result')return;
+    // Data follow-ups are reports too.  Opening their body must use the same
+    // dashboard preview as the initial data analysis instead of downgrading to
+    // the generic Markdown reader.  forceMarkdown is only used temporarily
+    // while selecting a report excerpt for a new follow-up question.
+    const source=hermesReportSourceNode(result);
+    if(!options.forceMarkdown && source && activeHermesProfileId(source.hermesProfile)==='dataops' && opportunityHtmlReportUrl(result)){
+        openOpportunityHtmlReport(result);
+        return;
+    }
+    document.getElementById('opportunityResultReader')?.remove();
+    const reader=document.createElement('aside');
+    reader.id='opportunityResultReader';reader.className='opportunity-result-reader';reader.setAttribute('role','dialog');reader.setAttribute('aria-modal','false');
+    const header=document.createElement('header');const copy=document.createElement('div');const title=document.createElement('h2');title.textContent=result.title || '\u8f93\u51fa\u7d20\u6750\u9605\u8bfb';
+    const hint=document.createElement('p');hint.textContent='Markdown \u5df2\u8f6c\u6362\u4e3a\u5bcc\u6587\u672c\uff1b\u539f\u59cb\u7ed3\u679c\u6b63\u6587\u4e0d\u4f1a\u88ab\u4fee\u6539\u3002';copy.append(title,hint);
+    const actions=document.createElement('div');actions.className='opportunity-result-reader-actions';
+    if(source && activeHermesProfileId(source.hermesProfile)==='dataops'){
+        const followup=document.createElement('button');followup.type='button';followup.className='secondary-btn';followup.textContent='\u8ffd\u95ee\u5206\u6790';followup.title='\u9488\u5bf9\u9009\u4e2d\u7ed3\u8bba\u53d1\u8d77\u53ef\u8ffd\u6eaf\u7684\u6570\u636e\u8ffd\u95ee';actions.appendChild(followup);followup.onclick=()=>openHermesFollowupDrawer(result,reader,content);
+    }
+    const close=document.createElement('button');close.type='button';close.title='\u5173\u95ed\u9605\u8bfb';close.setAttribute('aria-label','\u5173\u95ed\u9605\u8bfb');close.innerHTML='<i data-lucide="x" class="w-5 h-5"></i>';actions.appendChild(close);header.append(copy,actions);
+    const content=document.createElement('article');content.className='opportunity-result-reader-content';renderOpportunityMarkdownRichText(result.data?.content || '',content);reader.append(header,content);
+    const dismiss=()=>{window.removeEventListener('keydown',onKey);document.getElementById('hermesFollowupDrawer')?.remove();reader.remove();};const onKey=event=>{if(event.key==='Escape')dismiss();};close.addEventListener('click',dismiss);window.addEventListener('keydown',onKey);document.body.appendChild(reader);refreshIcons();
+}
+function openPromptRichTextReader(node){
+    if(!node || node.type!=='prompt') return;
+    const markdown=String(node.text || '').trim();
+    if(!markdown) return;
+    document.getElementById('canvasPromptRichTextReader')?.remove();
+    const reader=document.createElement('aside');
+    reader.id='canvasPromptRichTextReader';
+    reader.className='opportunity-result-reader';
+    reader.setAttribute('role','dialog');
+    reader.setAttribute('aria-modal','false');
+    const header=document.createElement('header');
+    const copy=document.createElement('div');
+    const title=document.createElement('h2');
+    title.textContent=node.name || '提示词素材';
+    const hint=document.createElement('p');
+    hint.textContent='Markdown 已转换为富文本；关闭后可继续在原素材卡中编辑。';
+    copy.append(title,hint);
+    const close=document.createElement('button');
+    close.type='button'; close.title='关闭'; close.setAttribute('aria-label','关闭');
+    close.innerHTML='<i data-lucide="x" class="w-5 h-5"></i>';
+    header.append(copy,close);
+    const content=document.createElement('article');
+    content.className='opportunity-result-reader-content';
+    renderOpportunityMarkdownRichText(markdown,content);
+    reader.append(header,content);
+    const dismiss=()=>{window.removeEventListener('keydown',onKey);reader.remove();};
+    const onKey=event=>{if(event.key==='Escape')dismiss();};
+    close.addEventListener('click',dismiss);
+    window.addEventListener('keydown',onKey);
+    document.body.appendChild(reader);
+    refreshIcons();
+}
+function addOpportunityAssetToGroup(asset){
     const groups=nodes.filter(item=>opportunityNodeKind(item)==='asset_group');if(!groups.length){const group=addOpportunityAssetGroup({x:Number(asset.x || 0)+320,y:Number(asset.y || 0)});if(group)groups.push(group);}const choice=String(window.prompt(`选择素材组（输入 ID）：\n${groups.map(group=>`${group.id}｜${group.title}`).join('\n')}`,groups[0]?.id || '') || '').trim();const group=groups.find(item=>item.id===choice);if(!group)return;group.data.memberNodeIds=[...new Set([...(group.data?.memberNodeIds || []),asset.id])];if(!connections.some(edge=>edge.from===asset.id && edge.to===group.id))connections.push(connectionRecord(asset.id,group.id));render();scheduleSave();
 }
 function opportunityProductDocumentNodes(){
@@ -7652,9 +9264,10 @@ function createGroupForUploadedNodes(created, point){
 }
 async function uploadMediaFiles(files, point, onlyImages=false, opts={}){
     if(!ensureCanvas()) return;
+    const dataImport = Boolean(opts.dataImport || isDataCanvas());
     const supported = [...files].filter(file => {
-        const kind = mediaKindForUpload(file);
-        return onlyImages ? kind === 'image' : ['image','video','audio'].includes(kind);
+        const kind = dataImport ? dataCanvasFileKind(file) : mediaKindForUpload(file);
+        return onlyImages ? kind === 'image' : (dataImport ? ['image','spreadsheet','document'].includes(kind) : ['image','video','audio'].includes(kind));
     }).slice(0, CANVAS_UPLOAD_MAX);
     if(!supported.length) return [];
     const form = new FormData();
@@ -7663,7 +9276,8 @@ async function uploadMediaFiles(files, point, onlyImages=false, opts={}){
     const base = point || screenToWorld(window.innerWidth / 2, window.innerHeight / 2);
     const created = [];
     (data.files || []).forEach((file, i) => {
-        const kind = file.kind || mediaKindForUpload(supported[i]);
+        const inferredKind = dataImport ? dataCanvasFileKind(supported[i]) : mediaKindForUpload(supported[i]);
+        const kind = dataImport && ['spreadsheet','document'].includes(inferredKind) ? inferredKind : (file.kind || inferredKind);
         const node = {
             id:uid('img'),
             type:'image',
@@ -7690,10 +9304,14 @@ async function uploadImages(files, point){
 async function uploadImageGroup(files, point){
     return uploadMediaFiles(files, point, false, {group:true});
 }
-function createImageCardFromUrl(url, point, name='image'){
+function createImageCardFromUrl(url, point, name='image', declaredKind=''){
     if(!ensureCanvas() || !url) return;
     const p = point || defaultPoint(0, 0);
-    const mediaKind = isVideoUrl(url) ? 'video' : isAudioUrl(url) ? 'audio' : 'image';
+    const declared = String(declaredKind || '').toLowerCase();
+    const mediaKind = (['image','video','audio'].includes(declared)
+        || ['spreadsheet','document','text','file'].includes(declared))
+        ? declared
+        : dataCanvasFileKind(url);
     nodes.push({id:uid('img'), type:'image', x:p.x, y:p.y, url, name:name || outputImageName(url), mediaKind});
     render();
     scheduleSave();
@@ -10163,6 +11781,7 @@ function opportunityTemplateNodeClass(template){
 }
 function connectOpportunityCreatedNode(sourceNode, createdNode){
     if(!createdNode) return false;
+    document.getElementById('opportunityNodeSelector')?.remove();
     let connected=false;
     if(sourceNode && canConnect(sourceNode.id,createdNode.id) && !connections.some(edge=>edge.from===sourceNode.id && edge.to===createdNode.id)){
         connections.push(connectionRecord(sourceNode.id,createdNode.id));
@@ -10198,11 +11817,44 @@ async function openOpportunityNodeSelector(sourceNode=null,nodeClass='system',po
     const addChoice=(name,description,action,meta='')=>{const card=document.createElement('button');card.type='button';card.style.cssText='min-height:112px;text-align:left;border:1px solid #d0d5dd;border-radius:10px;background:#fff;padding:12px;cursor:pointer;display:flex;flex-direction:column;gap:6px';const title=document.createElement('strong');title.textContent=name;title.style.cssText='display:block;color:#101828';const detail=document.createElement('small');detail.textContent=description;detail.style.cssText='display:block;color:#667085;line-height:1.45';card.append(title,detail);if(meta){const badge=document.createElement('small');badge.textContent=meta;badge.style.cssText='margin-top:auto;color:#175cd3;font-weight:800';card.append(badge);}card.onclick=action;grid.appendChild(card);};
     const builtins=[{kind:'core_hypothesis',name:'核心假设节点',description:'梳理购买人群、场景、触发、风险与解决方案。'},{kind:'link_direction',name:'链接方向节点',description:'确定链接、SKU 组合与沟通方向。'},{kind:'visual_direction',name:'视觉方向节点',description:'确定场景、配色、光感和信息组件。'},{kind:'task_group',name:'素材任务节点',description:'按视觉方向拆分主图、SKU 图与详情图任务。'},{kind:'image_task',name:'生图节点',description:'独立配置提示词、参考图、模型和图片版本。'}];
     const draw=()=>{
+    const workspaceProfile=canvasWorkspaceProfile();
+    const nativeToolsByProfile={
+        full:[
+            {type:'llm',name:'\u901a\u7528 LLM \u8282\u70b9',description:'\u8fde\u63a5\u7d20\u6750\u3001\u63d0\u793a\u8bcd\u548c\u6a21\u578b\u5b8c\u6210\u901a\u7528\u5904\u7406\u3002'},
+            {type:'hermes-agent',name:'Hermes \u5c97\u4f4d\u5206\u6790',description:'\u8c03\u7528\u672c\u5730 Hermes \u5df2\u914d\u7f6e\u7684\u4e13\u4e1a\u5c97\u4f4d\u3002'},
+            {type:'gemini-image',name:'Gemini \u751f\u56fe',description:'\u4f7f\u7528\u5df2\u914d\u7f6e\u7684 Gemini CLI \u56fe\u50cf\u6a21\u578b\u3002'},
+            {type:'msgen',name:'ModelScope \u751f\u6210',description:'\u8c03\u7528 ModelScope \u5e73\u53f0\u751f\u6210\u8282\u70b9\u3002'},
+            {type:'rh',name:'RunningHub \u751f\u6210',description:'\u8c03\u7528 RunningHub \u5de5\u4f5c\u6d41\u3002'},
+            {type:'comfy',name:'ComfyUI \u751f\u6210',description:'\u8c03\u7528 ComfyUI \u751f\u6210\u5de5\u4f5c\u6d41\u3002'},
+            {type:'video',name:'\u89c6\u9891\u751f\u6210',description:'\u521b\u5efa\u89c6\u9891\u751f\u6210\u4efb\u52a1\u3002'},
+            {type:'gemini-web-video',name:'Gemini \u7f51\u9875\u89c6\u9891\u4efb\u52a1',description:'\u5c06\u9996\u5c3e\u5e27\u4e0e\u63d0\u793a\u8bcd\u5e26\u5165 Gemini \u7f51\u9875\u3002'},
+            {type:'ltxDirector',name:'LTX Director',description:'\u521b\u5efa\u955c\u5934\u4e0e\u89c6\u9891\u5bfc\u6f14\u8282\u70b9\u3002'},
+            {type:'detail-preview',name:'\u8be6\u60c5\u9875\u62fc\u63a5\u9884\u89c8',description:'\u6309\u987a\u5e8f\u62fc\u63a5\u56fe\u7247\u7d20\u6750\u8fdb\u884c\u67e5\u770b\u3002'}
+        ],
+        data:[
+            {type:'llm',name:'\u6570\u636e\u5206\u6790 LLM',description:'\u5bf9\u8868\u683c\u3001\u6587\u6863\u548c\u5206\u6790\u7ed3\u679c\u8fdb\u884c\u6570\u636e\u89e3\u8bfb\u3002'},
+            {type:'hermes-agent',name:'Hermes \u6570\u636e\u8fd0\u8425',description:'\u8c03\u7528\u6570\u636e\u8fd0\u8425\u5c97\u4f4d\u8f93\u51fa\u7ed3\u8bba\u4e0e\u5efa\u8bae\u3002'}
+        ],
+        'video-replication':[
+            {type:'gemini-image',name:'Gemini \u9996\u5c3e\u5e27\u751f\u56fe',description:'\u4f7f\u7528\u53c2\u8003\u56fe\u4fee\u6539\u5b8c\u6210\u89d2\u8272\u548c\u4ea7\u54c1\u66ff\u6362\u3002'},
+            {type:'gemini-web-video',name:'Gemini \u7f51\u9875\u89c6\u9891\u4efb\u52a1',description:'\u4f7f\u7528\u9996\u5c3e\u5e27\u4e0e\u7b80\u660e\u955c\u5934\u63d0\u793a\u8bcd\u521b\u5efa\u89c6\u9891\u4efb\u52a1\u3002'},
+            {type:'video',name:'\u89c6\u9891\u751f\u6210',description:'\u521b\u5efa API \u89c6\u9891\u751f\u6210\u4efb\u52a1\u3002'},
+            {type:'ltxDirector',name:'LTX Director',description:'\u5bf9\u955c\u5934\u987a\u5e8f\u4e0e\u8fde\u8d2f\u6027\u8fdb\u884c\u7f16\u6392\u3002'}
+        ]
+    };
+    const nativeTools=nativeToolsByProfile[workspaceProfile] || nativeToolsByProfile.full;
+    const createNativeTool=spec=>{
+        const node=createNodeByType(spec.type,opportunityLinkedNodePoint(sourceNode,point));
+        if(node){connectOpportunityCreatedNode(sourceNode,node);modal.layer.remove();}
+    };
         tabButtons.forEach((button,id)=>{const isActive=id===active;button.style.background=isActive?'#175cd3':'#fff';button.style.color=isActive?'#fff':'#344054';button.style.borderColor=isActive?'#175cd3':'#d0d5dd';});
         grid.replaceChildren();
         if(active==='system')builtins.forEach(spec=>addChoice(spec.name,spec.description,()=>{const node=addOpportunityNode(spec.kind,point);if(node){connectOpportunityCreatedNode(sourceNode,node);modal.layer.remove();}},'系统内置'));
+        if(active==='system' && ['full','video-replication'].includes(workspaceProfile))addChoice('Seedance 2.0 视频拆解','视频素材可连接或上传；本地识别切镜。每个镜头输出首帧与 Seedance 提示词，视频片段仅用首帧驱动。',()=>{const node=addVideoBreakdownNode(opportunityLinkedNodePoint(sourceNode,point));if(node){connectOpportunityCreatedNode(sourceNode,node);modal.layer.remove();}},'视频分析');
+        if(active==='system' && ['full','video-replication'].includes(workspaceProfile))addChoice('视频脚本分析与仿写','读取原视频镜头结构与我品资料，改写我品植入脚本；输出人物三视图、场景设定、逐镜头首帧卡与简洁视频提示词。',()=>{const node=addVideoScriptRewriteNode(opportunityLinkedNodePoint(sourceNode,point));if(node){connectOpportunityCreatedNode(sourceNode,node);modal.layer.remove();}},'视频复刻');
         if(active==='system')addChoice('API 生图节点','保留原画布的 API 生图能力；统一调用 GPT-Image-2，可接收提示词和图片素材。',()=>{const node=addOpportunityApiGeneratorNode(sourceNode,point);if(node)modal.layer.remove();},'原画布节点');
         if(active==='free')addChoice('自由定义节点','自行填写用途、输入要求、处理提示词和输出格式。',()=>{const node=createFreeOpportunityProcessor(sourceNode,point);if(node)modal.layer.remove();},'从空白节点开始');
+        if(active==='system')nativeTools.forEach(spec=>addChoice(spec.name,spec.description,()=>createNativeTool(spec),workspaceProfile==='full'?'\u901a\u7528\u8282\u70b9':'\u4e13\u9879\u9ed8\u8ba4'));
         Object.values(library?.node_templates || {}).filter(template=>template && typeof template==='object' && opportunityTemplateNodeClass(template)===active).forEach(template=>addChoice(template.name || template.id,template.description || ('分类：' + (template.category || '未分类')),()=>{const node=createProcessorUsingTemplate(template,sourceNode,point);if(node)modal.layer.remove();},active==='system'?'系统模板':'用户预制 · ' + (template.category || '未分类')));
         if(!grid.children.length){const empty=document.createElement('p');empty.textContent=active==='user'?'暂无用户预制节点。请先在“节点管理”中保存一个处理节点为模板。':'当前没有可用节点。';empty.style.cssText='margin:4px 0;color:#667085';grid.appendChild(empty);}
     };
@@ -10369,6 +12021,7 @@ function syncOpportunityV11Chrome(){
     // 当前节点提示与全局状态面板暂时关闭，避免覆盖素材库和画布操作。
     document.getElementById('opportunityV11Status')?.remove();
     let sidebar=document.getElementById('opportunityV11Sidebar');if(!sidebar){sidebar=document.createElement('aside');sidebar.id='opportunityV11Sidebar';sidebar.className='opportunity-v11-sidebar';document.body.appendChild(sidebar);bindOpportunityWorkbenchDrag(sidebar);}sidebar.replaceChildren();renderOpportunityWorkbenchHeader(sidebar);applyOpportunityWorkbenchPosition(sidebar);
+    const workspaceHeading=sidebar.querySelector('.opportunity-v11-sidebar-header strong');if(workspaceHeading)workspaceHeading.textContent=canvasWorkspaceLabel();
     const interactionButton=document.createElement('button');interactionButton.id='canvasInteractionModeToggle';interactionButton.className='opportunity-workbench-interaction';interactionButton.type='button';interactionButton.addEventListener('mousedown',event=>event.stopPropagation());interactionButton.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();toggleCanvasInteractionMode();});sidebar.appendChild(interactionButton);canvasInteractionModeToggle=interactionButton;
     const toolShelf=document.createElement('div');toolShelf.id='opportunityToolShelf';toolShelf.className='opportunity-toolbar-tool-shelf';toolShelf.dataset.toolbarLayoutZone='opportunity';sidebar.appendChild(toolShelf);bindCanvasToolbarLayoutDropZone(toolShelf,'opportunity');
     const actions=[
@@ -10623,7 +12276,7 @@ function renderNode(node){
     const el = document.createElement('div');
     const size = defaultNodeSize(node.type);
     const hasFixedSize = Boolean(node.h || size.h);
-    el.className = `node ${node.type}-node ${node.url ? 'has-image' : ''} ${hasFixedSize ? 'sized' : ''} ${selected.has(node.id) ? 'selected' : ''}`;
+    el.className = `node ${node.type}-node ${node.url ? 'has-image' : ''} ${hasFixedSize ? 'sized' : ''} ${canvasNodeIsRunning(node) ? 'node-running' : ''} ${selected.has(node.id) ? 'selected' : ''}`;
     el.style.left = `${node.x}px`;
     el.style.top = `${node.y}px`;
     el.style.width = `${node.w || size.w}px`;
@@ -10654,8 +12307,8 @@ function renderNode(node){
         if(node.type === 'output') openOutputNodeMenu(node.id, e.clientX, e.clientY);
         else openGeneratorNodeMenu(node.id, e.clientX, e.clientY);
     };
-    let title = node.type === 'image' ? 'Image' : node.type === 'prompt' ? (node.hermesAction ? '\u5f85\u6267\u884c\u4efb\u52a1' : 'Prompt') : node.type === 'loop' ? tr('canvas.loopNode') : node.type === 'promptGroup' ? 'Prompts' : node.type === 'group' ? 'Group' : node.type === 'detail-preview' ? '\u8be6\u60c5\u9875\u62fc\u63a5\u9884\u89c8' : node.type === 'gemini-web-video' ? 'Gemini 网页视频任务' : node.type === 'output' ? 'Output' : node.type === 'llm' ? (isVideoBreakdownNode(node) ? '视频拆解' : 'LLM') : node.type === 'comfy' ? 'ComfyUI' : node.type === 'ltxDirector' ? tr('canvas.ltxDirector') : node.type === 'rh' ? 'RunningHub' : node.type === 'msgen' ? tr('canvas.modelscopeGenerate') : node.type === 'video' ? tr('canvas.videoGenerateNode') : tr('canvas.apiGenerate');
-    if(node.type === 'hermes-agent') title = 'Hermes \u5c97\u4f4d\u5206\u6790';
+    let title = node.type === 'image' ? 'Image' : node.type === 'prompt' ? (node.hermesAction ? '\u5f85\u6267\u884c\u4efb\u52a1' : 'Prompt') : node.type === 'loop' ? tr('canvas.loopNode') : node.type === 'promptGroup' ? 'Prompts' : node.type === 'group' ? 'Group' : node.type === 'detail-preview' ? '\u8be6\u60c5\u9875\u62fc\u63a5\u9884\u89c8' : node.type === 'gemini-web-video' ? 'Gemini 网页视频任务' : node.type === 'output' ? 'Output' : node.type === 'llm' ? (isVideoScriptRewriteNode(node) ? '视频脚本分析与仿写' : isVideoBreakdownNode(node) ? 'Seedance 2.0 视频拆解' : 'LLM') : node.type === 'comfy' ? 'ComfyUI' : node.type === 'ltxDirector' ? tr('canvas.ltxDirector') : node.type === 'rh' ? 'RunningHub' : node.type === 'msgen' ? tr('canvas.modelscopeGenerate') : node.type === 'video' ? tr('canvas.videoGenerateNode') : tr('canvas.apiGenerate');
+    if(node.type === 'hermes-agent') title = node.title || 'Hermes \u5c97\u4f4d\u5206\u6790';
     const displayTitle = isSaimaNode(node) ? (node.title || 'Saima') : isOpportunityNode(node) ? (node.title || '产品机会节点') : node.type === 'group' && node.title ? node.title : node.type === 'image' && node.url ? nodeTitleForMedia(node) : title;
     // 失败徽章只在一键运行模式中显示，单节点失败已通过 alert 提示
     const showStatus = ['generator','msgen','comfy','ltxDirector','llm','hermes-agent','video','rh'].includes(node.type) && node.runStatus
@@ -10676,7 +12329,9 @@ function renderNode(node){
             if(!missing && mediaKind !== 'image'){
                 const mediaHtml = mediaKind === 'video'
                     ? `<div class="media-card video-card">${canvasVideoPreviewHtml(node.url, 768, 'draggable="false" data-video-fallback-attrs="controls"')}<button class="canvas-video-play" type="button" title="播放"><i data-lucide="play"></i></button></div>`
-                    : `<div class="media-card audio-card"><i data-lucide="file-audio" class="w-8 h-8"></i><div class="audio-title">${escapeHtml(node.name || 'Audio')}</div><div class="audio-sub">AUDIO</div><audio src="${escapeAttr(node.url)}" data-url="${escapeAttr(node.url)}" controls preload="metadata"></audio></div>`;
+                    : mediaKind === 'audio'
+                    ? `<div class="media-card audio-card"><i data-lucide="file-audio" class="w-8 h-8"></i><div class="audio-title">${escapeHtml(node.name || 'Audio')}</div><div class="audio-sub">AUDIO</div><audio src="${escapeAttr(node.url)}" data-url="${escapeAttr(node.url)}" controls preload="metadata"></audio></div>`
+                    : `<div class="media-card audio-card"><i data-lucide="${mediaKind === 'spreadsheet' ? 'file-spreadsheet' : 'file-text'}" class="w-8 h-8"></i><div class="audio-title">${escapeHtml(node.name || nodeTitleForMedia(node))}</div><div class="audio-sub">${escapeHtml(String(mediaKind || 'document').toUpperCase())}</div></div>`;
                 body.innerHTML = `<div class="image-preview-wrap">${mediaHtml}</div><div class="image-caption text-[11px] text-gray-400 truncate">${escapeHtml(node.name || nodeTitleForMedia(node))}</div>`;
             }
             const previewWrap = body.querySelector('.image-preview-wrap');
@@ -10763,15 +12418,29 @@ function renderNode(node){
     }
     if(node.type === 'prompt') {
         const templateActive = promptTemplateModal?.classList.contains('open') && promptTemplateNodeId === node.id;
-        body.innerHTML = `<div class="prompt-editor"><div class="prompt-toolbar"><button class="prompt-template-btn ${templateActive ? 'active' : ''}" type="button" data-prompt-template-open data-prompt-template-node-id="${escapeAttr(node.id)}" aria-pressed="${templateActive ? 'true' : 'false'}" title="${escapeAttr(tr('canvas.promptTemplateLibrary'))}"><i data-lucide="library"></i><span>${escapeHtml(tr('canvas.promptTemplateShort'))}</span></button>${promptCounterHtml(node.text || '')}</div><textarea placeholder="${tr('canvas.promptPlaceholder')}">${escapeHtml(node.text || '')}</textarea></div>`;
+        body.innerHTML = `<div class="prompt-editor"><div class="prompt-toolbar"><button class="prompt-template-btn ${templateActive ? 'active' : ''}" type="button" data-prompt-template-open data-prompt-template-node-id="${escapeAttr(node.id)}" aria-pressed="${templateActive ? 'true' : 'false'}" title="${escapeAttr(tr('canvas.promptTemplateLibrary'))}"><i data-lucide="library"></i><span>${escapeHtml(tr('canvas.promptTemplateShort'))}</span></button><div style="display:flex;align-items:center;gap:6px"><button class="prompt-template-btn" type="button" data-prompt-rich-preview title="双击正文也可预览富文本"><i data-lucide="book-open"></i><span>预览</span></button>${promptCounterHtml(node.text || '')}</div></div><textarea placeholder="${tr('canvas.promptPlaceholder')}" title="双击预览富文本">${escapeHtml(node.text || '')}</textarea></div>`;
         const textarea = body.querySelector('textarea');
+        const referenceGuideHtml=videoScriptRewriteReferenceGuideHtml(node);
+        if(referenceGuideHtml) body.querySelector('.prompt-editor')?.insertAdjacentHTML('afterbegin',referenceGuideHtml);
         const templateBtn = body.querySelector('[data-prompt-template-open]');
+        const richPreviewBtn = body.querySelector('[data-prompt-rich-preview]');
         templateBtn.onclick = e => {
             e.preventDefault();
             e.stopPropagation();
             openPromptTemplateModal(node.id);
         };
+        richPreviewBtn.onmousedown = e => e.stopPropagation();
+        richPreviewBtn.onclick = e => {
+            e.preventDefault();
+            e.stopPropagation();
+            openPromptRichTextReader(node);
+        };
         bindScrollableText(textarea);
+        textarea.addEventListener('dblclick', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            openPromptRichTextReader(node);
+        });
         textarea.oninput = e => {
             node.text = e.target.value;
             refreshPromptCounter(body, node.text);
@@ -10855,7 +12524,13 @@ function renderNode(node){
         }));
         if(opportunityNodeKind(node)==='result')el.addEventListener('dblclick',event=>{
             if(isNodeControl(event.target) || event.target.closest?.('.port, .resize-handle'))return;
-            event.preventDefault();event.stopPropagation();openOpportunityResultReader(node);
+            event.preventDefault();event.stopPropagation();
+            const source=hermesReportSourceNode(node);
+            if(source && activeHermesProfileId(source.hermesProfile)==='dataops' && opportunityHtmlReportUrl(node)){
+                openOpportunityHtmlReport(node);
+            }else{
+                openOpportunityResultReader(node);
+            }
         });
     } else if(isSaimaManualNode(node) && window.SaimaManualWorkflow?.renderNodeBody){
         body.appendChild(window.SaimaManualWorkflow.renderNodeBody(node, {
@@ -11477,13 +13152,13 @@ function activeCanvasAssetLibrary(){
 function canvasAssetCategories(){
     return (activeCanvasAssetLibrary()?.categories || canvasAssetLibrary.categories || []).filter(cat => {
         const type = String(cat.type || 'image').toLowerCase();
-        return type === 'image' || type === 'media' || type === 'workflow';
+        return type === 'image' || type === 'media' || type === 'workflow' || type === 'data';
     });
 }
 function canvasMediaCategories(){
     return (activeCanvasAssetLibrary()?.categories || canvasAssetLibrary.categories || []).filter(cat => {
         const type = String(cat.type || 'image').toLowerCase();
-        return type === 'image' || type === 'media';
+        return type === 'image' || type === 'media' || type === 'data';
     });
 }
 function activeCanvasAssetCategory(){
@@ -11506,14 +13181,37 @@ function currentCanvasAssetItem(itemId){
         || (activeCanvasWorkflowCategory()?.items || []).find(item => item.id === itemId)
         || null;
 }
+async function repairCanvasMediaKindsFromAssetLibrary(){
+    const candidates = (nodes || []).filter(node => node?.type === 'image' && node?.url && String(node.mediaKind || '').toLowerCase() === 'image');
+    if(!candidates.length) return false;
+    try { await loadCanvasAssetLibrary({renderPanel:false}); }
+    catch(error) { console.warn('asset library media-kind repair skipped', error); return false; }
+    const kindsByUrl = new Map();
+    canvasAssetLibraries().forEach(library => (library?.categories || []).forEach(category => {
+        (category?.items || []).forEach(item => {
+            const url = String(item?.url || '').trim();
+            if(url) kindsByUrl.set(url, canvasAssetItemKind(item));
+        });
+    }));
+    let changed = false;
+    candidates.forEach(node => {
+        const kind = String(kindsByUrl.get(String(node.url || '').trim()) || '').toLowerCase();
+        if(!['video','audio'].includes(kind)) return;
+        node.mediaKind = kind;
+        changed = true;
+    });
+    return changed;
+}
 function canvasAssetItemKind(item){
     const explicit = String(item?.kind || item?.mediaKind || '').toLowerCase();
-    if(['image','video','audio','text','file','workflow'].includes(explicit)) return explicit;
+    if(['image','video','audio','text','file','workflow','spreadsheet','document'].includes(explicit)) return explicit;
     if(String(item?.type || '').toLowerCase() === 'workflow') return 'workflow';
     const url = String(item?.url || item || '');
     if(/\.(json|zip)(\?|#|$)/i.test(url)) return 'workflow';
     if(isVideoUrl(url)) return 'video';
     if(isAudioUrl(url)) return 'audio';
+    if(DATA_SPREADSHEET_EXT_RE.test(url)) return 'spreadsheet';
+    if(DATA_DOCUMENT_EXT_RE.test(url)) return 'document';
     return 'image';
 }
 function canvasAssetThumbHtml(item){
@@ -11525,6 +13223,9 @@ function canvasAssetThumbHtml(item){
     }
     if(kind === 'audio'){
         return `<div class="canvas-asset-thumb-wrap canvas-asset-file-thumb"><i data-lucide="file-audio" class="w-6 h-6"></i><span>${escapeHtml(item?.name || 'audio')}</span></div>`;
+    }
+    if(['spreadsheet','document','text','file'].includes(kind)){
+        return `<div class="canvas-asset-thumb-wrap canvas-asset-file-thumb"><i data-lucide="${kind === 'spreadsheet' ? 'file-spreadsheet' : 'file-text'}" class="w-6 h-6"></i><span>${escapeHtml(item?.name || kind)}</span></div>`;
     }
     if(kind === 'workflow'){
         return `<div class="canvas-asset-thumb-wrap canvas-asset-file-thumb workflow-thumb"><i data-lucide="workflow" class="w-6 h-6"></i><span>${escapeHtml(item?.name || 'workflow')}</span></div>`;
@@ -11545,6 +13246,7 @@ function positionCanvasAssetHoverPreview(event){
 }
 function showCanvasAssetHoverPreview(event, item){
     if(!canvasAssetHoverPreview || !item?.url) return;
+    if(!['image','video'].includes(canvasAssetItemKind(item))) return;
     if(canvasAssetItemKind(item) === 'workflow') return;
     const img = canvasAssetHoverPreview.querySelector('img');
     const video = canvasAssetHoverPreview.querySelector('video');
@@ -11632,6 +13334,7 @@ async function loadCanvasAssetLibrary({renderPanel=true}={}){
         canvasAssetLibrary = data.library || canvasAssetLibrary;
         localCanvasAssetLibrary = {items:Array.isArray(localData.items) ? localData.items : [], tree:localData.tree || null};
         const libs = canvasAssetLibraries();
+        if(isDataCanvas() && libs.some(lib => lib.id === 'data')) activeCanvasAssetLibraryId = 'data';
         if(!activeCanvasAssetLibraryId) activeCanvasAssetLibraryId = canvasAssetLibrary.active_library_id || libs[0]?.id || '';
         const sources = canvasAssetSourceLibraries();
         if(!sources.some(lib => lib.id === activeCanvasAssetLibraryId)) activeCanvasAssetLibraryId = libs[0]?.id || '';
@@ -11649,6 +13352,7 @@ function renderCanvasAssetLibrary(){
     if(!canvasAssetPanel || !canvasAssetGrid) return;
     hideCanvasAssetHoverPreview();
     const libs = canvasAssetSourceLibraries();
+    if(isDataCanvas() && libs.some(lib => lib.id === 'data')) activeCanvasAssetLibraryId = 'data';
     if(!activeCanvasAssetLibraryId || !libs.some(lib => lib.id === activeCanvasAssetLibraryId)) activeCanvasAssetLibraryId = canvasAssetLibrary.active_library_id || canvasAssetLibraries()[0]?.id || LOCAL_CANVAS_ASSET_LIBRARY_ID;
     if(canvasAssetLibrarySelect){
         canvasAssetLibrarySelect.innerHTML = libs.map(lib => `<option value="${escapeAttr(lib.id)}" ${lib.id === activeCanvasAssetLibraryId ? 'selected' : ''}>${escapeHtml(lib.name || '资产库')}</option>`).join('');
@@ -11672,6 +13376,8 @@ function renderCanvasAssetLibrary(){
         canvasAssetDropZone.style.display = readOnlyMode ? 'none' : 'flex';
         canvasAssetDropZone.textContent = catType === 'workflow'
             ? '\u5de5\u4f5c\u6d41\u5206\u7ec4\u652f\u6301\u4e0a\u4f20\u3001\u5bfc\u51fa\u5de5\u4f5c\u6d41\uff0c\u53cc\u51fb\u5361\u7247\u5bfc\u5165\u753b\u5e03'
+            : catType === 'data'
+            ? '\u62d6\u5165\u8868\u683c\u3001Word\u3001PDF\u3001Markdown \u6216\u56fe\u7247\u4f50\u8bc1'
             : '\u62d6\u5165\u56fe\u7247\u6216\u8f93\u51fa\u4fdd\u5b58\u5230\u5f53\u524d\u5206\u7ec4';
     }
     const generatedTargetState = ensureCanvasAssetTargetKey(generatedCanvasAssetTargetKey);
@@ -11716,7 +13422,7 @@ function renderCanvasAssetLibrary(){
         });
         card.addEventListener('dblclick', () => {
             if(card.dataset.kind === 'workflow') importWorkflowAssetUrl(card.dataset.url, card.dataset.name || 'workflow');
-            else createImageCardFromUrl(card.dataset.url, defaultPoint(0, 0), card.dataset.name || 'asset');
+            else createImageCardFromUrl(card.dataset.url, defaultPoint(0, 0), card.dataset.name || 'asset', card.dataset.kind || '');
         });
         const item = items.find(entry => entry.id === card.dataset.assetId);
         card.addEventListener('mouseenter', event => showCanvasAssetHoverPreview(event, item));
@@ -11827,6 +13533,10 @@ function renderImageAssetManager(){
     const items = cat?.items || [];
     const canEditLibrary = !!library;
     const canEditCategory = !!cat;
+    const isDataAssetLibrary = String(library?.id || '') === 'data' || String(library?.type || '').toLowerCase() === 'data';
+    const managerUploadAccept = isDataAssetLibrary
+        ? '.xlsx,.xls,.xlsm,.csv,.tsv,.doc,.docx,.pdf,.md,.markdown,.txt,.rtf,.yaml,.yml,.json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain,application/json,image/*'
+        : 'image/*';
     assetManagerBody.innerHTML = `
     const transferTargetState = ensureCanvasAssetTargetKey(assetManagerTargetKey);
     assetManagerTargetKey = transferTargetState.key;
@@ -11852,7 +13562,7 @@ function renderImageAssetManager(){
         </div>
         <div class="asset-manager-main">
             <div class="asset-manager-tools">
-                <label class="${!cat ? 'disabled' : ''}"><i data-lucide="upload" class="w-4 h-4"></i><span>批量上传</span><input id="managerAssetUpload" type="file" multiple accept="image/*" ${!cat ? 'disabled' : ''}></label>
+                <label class="${!cat ? 'disabled' : ''}"><i data-lucide="upload" class="w-4 h-4"></i><span>批量上传</span><input id="managerAssetUpload" type="file" multiple accept="${managerUploadAccept}" ${!cat ? 'disabled' : ''}></label>
                 <button type="button" class="danger" ${managerSelectedAssetIds.size ? '' : 'disabled'} data-manager-asset-delete><i data-lucide="trash-2" class="w-4 h-4"></i><span>删除所选 ${managerSelectedAssetIds.size ? managerSelectedAssetIds.size : ''}</span></button>
                 <select class="asset-manager-transfer-select" data-manager-asset-target ${transferTargetState.targets.length ? '' : 'disabled'}>
                     ${canvasAssetTransferOptionHtml(transferTargetState.targets, assetManagerTargetKey)}
@@ -12823,6 +14533,7 @@ function renderLoopBody(node){
 function renderLLMBody(node){
     const wrap = document.createElement('div');
     wrap.className = 'llm-body';
+    if(isVideoScriptRewriteNode(node)) node.mode = 'node';
     const mode = node.mode || 'node';
     node.llmProvider = resolveChatProviderId(node.llmProvider || 'comfly');
     const llmProv = node.llmProvider;
@@ -12831,10 +14542,32 @@ function renderLLMBody(node){
     const modelOpts = chatModelOptions(node.model, llmProv);
     const imgs = llmInputImages(node);
     const isVideoBreakdown = isVideoBreakdownNode(node);
-    const directVideos = isVideoBreakdown ? videoAnalysisDirectRefs(node) : [];
+    const isVideoScriptRewrite = isVideoScriptRewriteNode(node);
+    const isVideoAnalysis = isSeedanceVideoAnalysisNode(node);
+    const directVideos = isVideoAnalysis ? videoAnalysisDirectRefs(node) : [];
+    // Source-video analysis remains evidence-only. In script-rewrite mode the
+    // optional own-product image is stored for the later per-shot first-frame
+    // cards; it is never sent to the original-video observation request.
+    const supportsVideoProductReference=isVideoBreakdown || isVideoScriptRewrite;
+    const directProducts = supportsVideoProductReference ? videoAnalysisDirectProductRefs(node) : [];
+    const directCharacters = isVideoBreakdown ? videoAnalysisDirectCharacterRefs(node) : [];
+    const productRefs = supportsVideoProductReference ? videoAnalysisProductRefs(node) : [];
+    const characterRefs = isVideoBreakdown ? videoAnalysisCharacterRefs(node) : [];
+    const videoAnalysisTitle = isVideoScriptRewrite ? '视频脚本分析与仿写' : 'Seedance 2.0 视频拆解';
+    const videoAnalysisDescription = isVideoScriptRewrite
+        ? '识别原视频镜头结构后，结合下方输入的我品信息改写脚本；输出人物三视图、场景设定、首帧卡和简洁视频提示词。'
+        : '先在原视频识别切镜并导出每个镜头的首尾帧，再按镜头生成可复用 Seedance 提示词。未观察到的内容会标为待确认。';
+    const videoAnalysisConfigNote = isVideoScriptRewrite
+        ? '运行后会新增我品脚本、人物三视图提示词、场景设定提示词，以及逐镜头首帧和视频提示词卡。'
+        : '运行后按镜头顺序新增首帧、提示词与可继续连接的素材卡。';
     const connectedVideos = llmInputVideos(node);
     const videos = [...new Set([...connectedVideos, ...directVideos.map(item => item.url)].filter(Boolean))];
-    const videoAnalysisPanel = isVideoBreakdown ? `<div style="margin:8px 0;padding:9px 10px;border:1px solid rgba(16,185,129,.28);border-radius:10px;background:rgba(16,185,129,.06);font-size:10.5px;line-height:1.5"><div style="display:flex;align-items:center;gap:6px;font-weight:800;color:#047857"><i data-lucide="scan-video" class="w-3.5 h-3.5"></i>Seedance 视频拆解</div><div style="color:#64748b;margin-top:3px">按全片关键帧分析脚本、镜头、连续性，并生成逐段 Seedance 重建提示词。未观察到的内容会标为待确认。</div><div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:7px">${directVideos.length ? directVideos.map((item,index) => `<span style="display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:3px 6px;border-radius:6px;background:#fff;color:#334155"><i data-lucide="video" class="w-3 h-3"></i><span style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.name || 'video')}</span><button type="button" data-analysis-video-remove="${index}" title="移除" style="border:0;background:transparent;padding:0;color:#94a3b8;cursor:pointer">×</button></span>`).join('') : '<span style="color:#94a3b8">尚未上传视频，也可从左侧视频素材节点连入。</span>'}</div><button class="secondary-btn" type="button" data-analysis-video-upload style="width:100%;margin-top:8px;height:30px;font-size:11px"><i data-lucide="upload" class="w-3.5 h-3.5"></i>上传待拆解视频</button></div>` : '';
+    const videoAnalysisPanel = isVideoAnalysis ? `<div style="margin:8px 0;padding:9px 10px;border:1px solid rgba(16,185,129,.28);border-radius:10px;background:rgba(16,185,129,.06);font-size:10.5px;line-height:1.5"><div style="display:flex;align-items:center;gap:6px;font-weight:800;color:#047857"><i data-lucide="scan-video" class="w-3.5 h-3.5"></i>${videoAnalysisTitle}</div><div style="color:#64748b;margin-top:3px">${videoAnalysisDescription}</div><div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:7px">${directVideos.length ? directVideos.map((item,index) => `<span style="display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:3px 6px;border-radius:6px;background:#fff;color:#334155"><i data-lucide="video" class="w-3 h-3"></i><span style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.name || 'video')}</span><button type="button" data-analysis-video-remove="${index}" title="移除" style="border:0;background:transparent;padding:0;color:#94a3b8;cursor:pointer">×</button></span>`).join('') : '<span style="color:#94a3b8">尚未上传视频，也可从左侧视频素材节点连入。</span>'}</div><button class="secondary-btn" type="button" data-analysis-video-upload style="width:100%;margin-top:8px;height:30px;font-size:11px"><i data-lucide="upload" class="w-3.5 h-3.5"></i>上传待拆解视频</button></div>` : '';
+    const videoProductNote=isVideoScriptRewrite
+        ? '\u4e0d\u53c2\u4e0e\u539f\u89c6\u9891\u7684\u5ba2\u89c2\u5206\u6790\u3002\u5728\u4eff\u5199\u8f93\u51fa\u4e2d\uff0c\u53ea\u6709\u9700\u8981\u4ea7\u54c1\u690d\u5165\u7684\u955c\u5934\u9996\u5e27\u5361\u4f1a\u6807\u4e3a\u5fc5\u63a5\u53c2\u8003\u3002'
+        : '\u53ea\u4f5c\u4e3a\u4ea7\u54c1\u8eab\u4efd\u53c2\u8003\uff1b\u539f\u89c6\u9891\u9996\u5c3e\u5e27\u4fdd\u7559\u4e3a\u5206\u955c\u8bc1\u636e\u3002\u540e\u7eed\u751f\u6210\u65f6\u5f53\u955c\u5934\u53ef\u89c1\u4ea7\u54c1\uff0c\u7528\u6211\u54c1\u66ff\u6362\u7ade\u54c1\u4ea7\u54c1\u3002';
+    const videoProductPanel = supportsVideoProductReference ? `<div style="margin:-1px 0 8px;padding:8px 10px;border:1px solid rgba(37,99,235,.22);border-radius:10px;background:rgba(37,99,235,.045);font-size:10.5px;line-height:1.45"><div style="font-weight:800;color:#1d4ed8">\u6211\u54c1\u4ea7\u54c1\u56fe\uff08\u53ef\u9009\uff09</div><div style="color:#64748b;margin-top:2px">${videoProductNote}</div><div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:6px">${directProducts.length ? directProducts.map(item=>`<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 6px;border-radius:6px;background:#fff;color:#334155"><img src="${escapeAttr(item.url)}" alt="" style="width:22px;height:22px;border-radius:4px;object-fit:cover;border:1px solid #e2e8f0"><span style="max-width:135px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.name || 'product')}</span><button type="button" data-analysis-product-remove title="\u79fb\u9664" style="border:0;background:transparent;padding:0;color:#94a3b8;cursor:pointer">\u00d7</button></span>`).join('') : '<span style="color:#94a3b8">\u5c1a\u672a\u8bbe\u7f6e\u6211\u54c1\u4ea7\u54c1\u56fe</span>'}${!directProducts.length && productRefs.length ? '<span style="color:#2563eb">\u5df2\u901a\u8fc7\u8fde\u7ebf\u63a5\u5165 1 \u5f20\u4ea7\u54c1\u56fe</span>' : ''}<button class="secondary-btn" type="button" data-analysis-product-upload style="height:27px;margin-left:auto;font-size:10.5px">\u9009\u62e9\u6211\u54c1\u4ea7\u54c1\u56fe</button></div></div>` : '';
+    const videoAnalysisConfigPanel = isVideoAnalysis ? `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:-2px 0 8px;padding:7px 9px;border:1px solid rgba(100,116,139,.18);border-radius:9px;background:rgba(248,250,252,.78);font-size:10.5px;color:#475569"><label style="display:flex;align-items:center;gap:4px">\u6bcf\u89c6\u9891\u955c\u5934\u4e0a\u9650 <input data-video-shot-limit type="number" min="1" max="96" value="${videoShotLimit(node)}" style="width:46px;height:25px;border:1px solid #cbd5e1;border-radius:6px;padding:0 5px"></label><label style="display:flex;align-items:center;gap:4px">\u5207\u955c\u7075\u654f\u5ea6 <select data-video-scene-threshold style="height:25px;border:1px solid #cbd5e1;border-radius:6px;padding:0 4px"><option value="0.20" ${videoSceneThreshold(node)===0.20?'selected':''}>\u654f\u611f</option><option value="0.30" ${videoSceneThreshold(node)===0.30?'selected':''}>\u5e73\u8861</option><option value="0.40" ${videoSceneThreshold(node)===0.40?'selected':''}>\u4fdd\u5b88</option></select></label><span style="color:#64748b">\u652f\u6301\u6700\u591a 96 \u4e2a\u955c\u5934\uff0c\u8d85\u8fc7\u5355\u6b21\u8bc6\u522b\u8d1f\u8f7d\u65f6\u4f1a\u5206\u6279\u5206\u6790\uff0c\u4e0d\u8986\u76d6\u5386\u53f2\u7ed3\u679c\u3002</span></div>` : '';
     const mediaBadgeText = [
         imgs.length ? `${imgs.length} 张图片` : '',
         videos.length ? `${videos.length} 个视频` : ''
@@ -12850,10 +14583,27 @@ function renderLLMBody(node){
         ${llmProv === 'gemini-cli' ? `<div class="llm-cli-capability-note"><i data-lucide="info" class="w-3.5 h-3.5"></i><span>Gemini CLI: the selected model is saved with this node. Image files are passed as local-file context. Complete CLI sign-in before use; image generation remains model-dependent.</span></div>` : ''}
         ${imgBadge}
         ${videoAnalysisPanel}
+        ${videoProductPanel}
+        ${isVideoBreakdown ? videoAnalysisCharacterPanelHtml(directCharacters, characterRefs) : ''}
+        ${videoAnalysisConfigPanel}
         ${node.showSystem ? `<textarea class="llm-system" placeholder="${tr('canvas.systemPrompt')}">${escapeHtml(node.systemPrompt || '')}</textarea>` : ''}
         <div class="llm-node-pane"></div>
         <div class="llm-chat-pane"></div>
     `;
+    if(supportsVideoProductReference){
+        [...(isVideoBreakdown ? ['product','character'] : ['product'])].forEach(role=>{
+            const upload=wrap.querySelector(`[data-analysis-${role}-upload]`);
+            if(!upload || upload.parentElement?.querySelector(`[data-analysis-${role}-library]`)) return;
+            upload.textContent='\u4e0a\u4f20\u56fe\u7247';
+            const library=document.createElement('button');
+            library.type='button';
+            library.className='secondary-btn';
+            library.dataset[`analysis${role[0].toUpperCase()}${role.slice(1)}Library`]='';
+            library.textContent='\u4ece\u8d44\u6e90\u5e93\u9009\u62e9';
+            library.style.cssText='height:27px;font-size:10.5px';
+            upload.parentElement.insertBefore(library,upload);
+        });
+    }
     const providerSelect = wrap.querySelector('.llm-provider-select');
     const modelSelect = wrap.querySelector('.llm-model');
     providerSelect.value = llmProv;
@@ -12886,7 +14636,140 @@ function renderLLMBody(node){
     wrap.querySelectorAll('[data-analysis-video-remove]').forEach(btn => {
         btn.onmousedown = e => e.stopPropagation();
         btn.onclick = e => { e.stopPropagation(); removeVideoAnalysisVideo(node.id, Number(btn.dataset.analysisVideoRemove)); };
-    });    const sysEl = wrap.querySelector('.llm-system');
+    });
+    const productUploadBtn = wrap.querySelector('[data-analysis-product-upload]');
+    if(productUploadBtn){
+        productUploadBtn.onmousedown = e => e.stopPropagation();
+        productUploadBtn.onclick = e => { e.stopPropagation(); uploadProductImageForVideoAnalysis(node.id); };
+    }
+    const productLibraryBtn = wrap.querySelector('[data-analysis-product-library]');
+    if(productLibraryBtn){
+        productLibraryBtn.onmousedown = e => e.stopPropagation();
+        productLibraryBtn.onclick = e => { e.stopPropagation(); void openVideoAnalysisReferenceLibraryPicker(node.id,'product'); };
+    }
+    wrap.querySelectorAll('[data-analysis-product-remove]').forEach(btn => {
+        btn.onmousedown = e => e.stopPropagation();
+        btn.onclick = e => { e.stopPropagation(); removeVideoAnalysisProductImage(node.id); };
+    });
+    const characterUploadBtn = wrap.querySelector('[data-analysis-character-upload]');
+    if(characterUploadBtn){
+        characterUploadBtn.onmousedown = e => e.stopPropagation();
+        characterUploadBtn.onclick = e => { e.stopPropagation(); uploadCharacterImageForVideoAnalysis(node.id); };
+    }
+    const characterLibraryBtn = wrap.querySelector('[data-analysis-character-library]');
+    if(characterLibraryBtn){
+        characterLibraryBtn.onmousedown = e => e.stopPropagation();
+        characterLibraryBtn.onclick = e => { e.stopPropagation(); void openVideoAnalysisReferenceLibraryPicker(node.id,'character'); };
+    }
+    wrap.querySelectorAll('[data-analysis-character-remove]').forEach(btn => {
+        btn.onmousedown = e => e.stopPropagation();
+        btn.onclick = e => { e.stopPropagation(); removeVideoAnalysisCharacterImage(node.id); };
+    });
+    wrap.querySelectorAll('[data-video-shot-limit]').forEach(input => {
+        input.onmousedown = e => e.stopPropagation();
+        input.oninput = e => { node.videoShotLimit = Math.max(1, Math.min(96, Number(e.target.value || 24) || 24)); scheduleSave(); };
+    });
+    wrap.querySelectorAll('[data-video-scene-threshold]').forEach(input => {
+        input.onmousedown = e => e.stopPropagation();
+        input.onchange = e => { node.videoSceneThreshold = Number(e.target.value || 0.30); scheduleSave(); };
+    });
+    if(isVideoBreakdown){
+        const breakdownPanel=wrap.querySelector('[data-analysis-video-upload]')?.parentElement;
+        const breakdownDescription=breakdownPanel?.children?.[1];
+        if(breakdownDescription) breakdownDescription.textContent='\u5148\u8bc6\u522b\u5207\u955c\uff0c\u518d\u4e3a\u6bcf\u4e2a\u955c\u5934\u8f93\u51fa\u9996\u5e27\u4e0e\u7b80\u6d01 Seedance \u63d0\u793a\u8bcd\u3002\u89c6\u9891\u751f\u6210\u4ec5\u4ee5\u9996\u5e27\u4e3a\u753b\u9762\u951a\u70b9\uff1b\u5c3e\u5e27\u4ec5\u7528\u4e8e\u5206\u6790\uff0c\u4e0d\u5bf9\u5916\u751f\u6210\u5361\u3002';
+        const focusCardIds=seedanceVideoBreakdownCardIds(node);
+        const configPanel=wrap.querySelector('[data-video-shot-limit]')?.closest('div');
+        if(configPanel){
+            const generationModeNote=configPanel.querySelector('span');
+            if(generationModeNote) generationModeNote.textContent='\u751f\u6210\u89c6\u9891\u4ec5\u4f7f\u7528\u6bcf\u4e2a\u955c\u5934\u7684\u9996\u5e27\u548c\u63d0\u793a\u8bcd\uff1b\u539f\u89c6\u9891\u5c3e\u5e27\u4ec5\u7528\u4e8e\u540e\u53f0\u5206\u6790\uff0c\u4e0d\u4f1a\u751f\u6210\u5c3e\u5e27\u5361\u3002';
+
+            const strategyLabel=document.createElement('label');
+            strategyLabel.style.cssText='display:flex;align-items:center;gap:4px;white-space:nowrap';
+            strategyLabel.innerHTML=`\u62c6\u89e3\u89c4\u5219 <select data-video-segment-strategy style="height:25px;border:1px solid #cbd5e1;border-radius:6px;padding:0 4px"><option value="shot-first" ${videoSegmentStrategy(node)==='shot-first'?'selected':''}>\u955c\u5934\u4f18\u5148</option><option value="generation-subsegments" ${videoSegmentStrategy(node)==='generation-subsegments'?'selected':''}>\u6309\u751f\u6210\u65f6\u957f\u5207\u5b50\u7247\u6bb5</option></select>`;
+            const strategyInput=strategyLabel.querySelector('select');
+            strategyInput.onmousedown=e=>e.stopPropagation();
+            strategyInput.onchange=e=>{ node.videoSegmentStrategy=e.target.value==='generation-subsegments'?'generation-subsegments':'shot-first'; render(); scheduleSave(); };
+            strategyLabel.title='\u955c\u5934\u4f18\u5148\u4ec5\u5728\u786c\u5207\u955c\u5904\u65ad\u5f00\uff1b\u5b50\u7247\u6bb5\u4ec5\u4e3a\u540e\u7eed\u751f\u6210\u65f6\u957f\u51c6\u5907\uff0c\u4e0d\u4f1a\u5192\u5145\u4e3a\u65b0\u955c\u5934\u3002';
+            configPanel.insertBefore(strategyLabel,configPanel.children[1] || null);
+            if(videoSegmentStrategy(node)==='generation-subsegments'){
+                const durationLabel=document.createElement('label');
+                durationLabel.style.cssText='display:flex;align-items:center;gap:4px;white-space:nowrap';
+                durationLabel.innerHTML=`\u751f\u6210\u5b50\u7247\u6bb5 <input type="number" min="2" max="30" step="1" value="${videoMaxSegmentSeconds(node)}" style="width:38px;height:25px;border:1px solid #cbd5e1;border-radius:6px;padding:0 5px"> \u79d2`;
+                const durationInput=durationLabel.querySelector('input');
+                durationInput.onmousedown=e=>e.stopPropagation();
+                durationInput.oninput=e=>{ node.videoMaxSegmentSeconds=Math.max(2,Math.min(30,Number(e.target.value || 8) || 8)); e.target.value=videoMaxSegmentSeconds(node); scheduleSave(); };
+                durationLabel.title='\u5b50\u7247\u6bb5\u7ee7\u627f\u540c\u4e00\u955c\u5934\u7684\u4eba\u7269\u3001\u4ea7\u54c1\u548c\u573a\u666f\u8fde\u7eed\u6027\uff0c\u53ea\u7528\u4e8e\u9002\u914d\u540e\u7eed\u751f\u6210\u65f6\u957f\u3002';
+                configPanel.insertBefore(durationLabel,strategyLabel.nextSibling);
+            }
+            const focusButton=document.createElement('button');
+            focusButton.type='button';
+            focusButton.className='secondary-btn';
+            focusButton.style.cssText='height:25px;padding:0 8px;font-size:10.5px;margin-left:auto';
+            focusButton.textContent='\u67e5\u770b\u672c\u6b21\u955c\u5934\u5361';
+            focusButton.title='\u5b9a\u4f4d\u672c\u6b21\u8fd0\u884c\u751f\u6210\u7684\u9996\u5e27\u3001\u63d0\u793a\u8bcd\u548c\u5c3e\u5e27\u7d20\u6750\u5361';
+            focusButton.disabled=!focusCardIds.length;
+            focusButton.title='\u5b9a\u4f4d\u672c\u6b21\u8fd0\u884c\u751f\u6210\u7684\u9996\u5e27\u4e0e Seedance \u63d0\u793a\u8bcd\u5361';
+            focusButton.onmousedown = e => e.stopPropagation();
+            focusButton.onclick = e => {
+                e.stopPropagation();
+                if(!focusSeedanceVideoBreakdownCards(node.id)) alert('\u5c1a\u672a\u627e\u5230\u672c\u6b21\u955c\u5934\u5361\uff0c\u8bf7\u5148\u8fd0\u884c\u89c6\u9891\u62c6\u89e3\u3002');
+            };
+            configPanel.appendChild(focusButton);
+            const taskButton=document.createElement('button');
+            taskButton.type='button';
+            taskButton.className='secondary-btn';
+            taskButton.style.cssText='height:25px;padding:0 8px;font-size:10.5px';
+            taskButton.textContent='\u521b\u5efa\u66ff\u6362\u7248\u4efb\u52a1';
+            taskButton.title='\u4e3a\u6bcf\u4e2a\u955c\u5934\u7684\u9996\u5e27\u548c\u5c3e\u5e27\u521b\u5efa\u5df2\u5e26\u5165\u6211\u54c1\u4ea7\u54c1\u548c\u4eba\u7269\u53c2\u8003\u7684 API \u751f\u56fe\u4efb\u52a1\u3002\u521b\u5efa\u4e0d\u4f1a\u8c03\u7528 API \u6216\u4ea7\u751f\u8d39\u7528\uff1b\u8bf7\u5728\u4efb\u52a1\u5361\u4e2d\u6309\u9700\u70b9\u51fb\u751f\u6210\u3002';
+            taskButton.disabled=!focusCardIds.length || !videoAnalysisReplacementRefs(node).length;
+            taskButton.title='\u4e3a\u6bcf\u4e2a\u955c\u5934\u7684\u9996\u5e27\u521b\u5efa\u5df2\u5e26\u5165\u6211\u54c1\u4ea7\u54c1\u548c\u4eba\u7269\u53c2\u8003\u7684 API \u751f\u56fe\u4efb\u52a1\u3002\u521b\u5efa\u4e0d\u4f1a\u8c03\u7528 API \u6216\u4ea7\u751f\u8d39\u7528\uff1b\u8bf7\u5728\u4efb\u52a1\u5361\u4e2d\u6309\u9700\u70b9\u51fb\u751f\u6210\u3002';
+            taskButton.onmousedown=e=>e.stopPropagation();
+            taskButton.onclick=e=>{
+                e.stopPropagation();
+                const tasks=createSeedanceFrameReplacementTasks(node.id);
+                if(tasks.length) setTimeout(()=>focusSeedanceReplacementTasks(tasks),40);
+            };
+            configPanel.appendChild(taskButton);
+            const queue= node.videoFrameReplacementQueue || {};
+            const queueButton=document.createElement('button');
+            queueButton.type='button';
+            queueButton.className='secondary-btn';
+            queueButton.style.cssText='height:25px;padding:0 8px;font-size:10.5px;border-color:#0f766e;color:#0f766e';
+            queueButton.textContent=queue.state==='running' ? `\u66ff\u6362\u961f\u5217 ${queue.completed || 0}/${queue.total || 0}` : '\u961f\u5217\u751f\u6210\u66ff\u6362\u9996\u5c3e\u5e27';
+            queueButton.title='\u6309\u955c\u5934\u987a\u5e8f\u9010\u5f20\u8c03\u7528 API\uff1a\u9996\u5e27\u6210\u529f\u540e\u4f1a\u4f5c\u4e3a\u540c\u955c\u5934\u5c3e\u5e27\u7684\u8fde\u7eed\u6027\u53c2\u8003\u3002\u5931\u8d25\u4ec5\u8bb0\u5f55\uff0c\u4e0d\u81ea\u52a8\u91cd\u8bd5\uff1b\u70b9\u51fb\u540e\u4f1a\u53d1\u9001\u5b9e\u9645\u751f\u56fe\u8bf7\u6c42\u3002';
+            queueButton.disabled=!focusCardIds.length || !videoAnalysisReplacementRefs(node).length || queue.state==='running';
+            queueButton.onmousedown=e=>e.stopPropagation();
+            queueButton.onclick=e=>{ e.stopPropagation(); void runSeedanceFrameReplacementQueue(node.id); };
+            configPanel.appendChild(queueButton);
+            if(queue.state){
+                const queueStatus=document.createElement('span');
+                queueStatus.style.cssText='flex-basis:100%;color:#64748b;font-size:10px';
+                queueStatus.textContent=queue.state==='running' ? `\u66ff\u6362\u961f\u5217\u4e2d\uff1a${queue.current || '\u51c6\u5907\u4e2d'}\uff08${queue.completed || 0}\u6210\u529f / ${queue.failed || 0}\u5931\u8d25\uff09` : `\u6700\u8fd1\u4e00\u6b21\u66ff\u6362\u961f\u5217\uff1a${queue.completed || 0}\u6210\u529f / ${queue.failed || 0}\u5931\u8d25`;
+                configPanel.appendChild(queueStatus);
+            }
+        }
+    }
+    if(isVideoScriptRewrite){
+        const focusCardIds=seedanceVideoBreakdownCardIds(node);
+        const configPanel=wrap.querySelector('[data-video-shot-limit]')?.closest('div');
+        if(configPanel){
+            const configNote=configPanel.querySelector('span');
+            if(configNote) configNote.textContent='运行后会自动生成我品脚本、人物/场景设定提示词，以及按镜头顺序排列的首帧和短视频提示词卡。';
+            const focusButton=document.createElement('button');
+            focusButton.type='button';
+            focusButton.className='secondary-btn';
+            focusButton.style.cssText='height:25px;padding:0 8px;font-size:10.5px;margin-left:auto';
+            focusButton.textContent='查看本次脚本与镜头卡';
+            focusButton.disabled=!focusCardIds.length;
+            focusButton.onmousedown=e=>e.stopPropagation();
+            focusButton.onclick=e=>{
+                e.stopPropagation();
+                if(!focusSeedanceVideoBreakdownCards(node.id)) alert('尚未找到本次脚本与镜头卡，请先运行视频脚本分析。');
+            };
+            configPanel.appendChild(focusButton);
+        }
+    }
+    const sysEl = wrap.querySelector('.llm-system');
     if(sysEl){ sysEl.oninput = e => { node.systemPrompt = e.target.value; scheduleSave(); }; bindScrollableText(sysEl); }
     wrap.querySelectorAll('[data-mode]').forEach(btn => {
         btn.classList.toggle('active', mode === btn.dataset.mode);
@@ -12904,7 +14787,7 @@ function renderLLMBody(node){
     return wrap;
 }
 const HERMES_FALLBACK_PROFILES = [
-    {id:'dataops', label:'\u6570\u636e\u8fd0\u8425'},
+    {id:'dataops', label:'Hermes 数据分析员'},
     {id:'visualops', label:'\u89c6\u89c9\u8fd0\u8425'},
     {id:'productops', label:'\u4ea7\u54c1\u8fd0\u8425'}
 ];
@@ -13012,9 +14895,9 @@ function hermesSessionHtml(node){
         + (node.hermesResult ? '<button type="button" class="secondary-btn" data-hermes-save-memory style="height:26px;padding:0 8px;font-size:10px">\u6c89\u6dc0\u5c97\u4f4d\u8bb0\u5fc6</button>' : '')
         + '<button type="button" class="secondary-btn" data-hermes-new-session style="height:26px;padding:0 8px;font-size:10px">\u65b0\u4f1a\u8bdd</button></div>';
 }
-function hermesResultMarkdown(node){
+function hermesResultMarkdown(node, taskOverride=''){
     const result=node?.hermesResult || {};const supplied=String(result.report_markdown || '').trim();if(supplied)return supplied;const recommendations=Array.isArray(result.recommendations)?result.recommendations:[];const gaps=Array.isArray(result.gaps)?result.gaps:[];
-    const lines=[`# Hermes ${node?.hermesProfile || '\u5c97\u4f4d\u5206\u6790'}\uff5c\u8f93\u51fa\u7d20\u6750`,'','## \u5206\u6790\u4efb\u52a1','',String(node?.hermesTask || '').trim() || '\uff08\u672a\u586b\u5199\uff09','','## \u5206\u6790\u7ed3\u8bba','',String(result.summary || '').trim() || '\uff08\u672a\u8fd4\u56de\u7ed3\u8bba\uff09'];
+    const lines=[`# Hermes ${node?.hermesProfile || '\u5c97\u4f4d\u5206\u6790'}\uff5c\u8f93\u51fa\u7d20\u6750`,'','## \u5206\u6790\u4efb\u52a1','',String(taskOverride || node?.hermesLastTask || node?.hermesTask || '').trim() || '\uff08\u672a\u586b\u5199\uff09','','## \u5206\u6790\u7ed3\u8bba','',String(result.summary || '').trim() || '\uff08\u672a\u8fd4\u56de\u7ed3\u8bba\uff09'];
     if(recommendations.length){
         lines.push('','## \u53ef\u91c7\u7eb3\u5efa\u8bae','');
         recommendations.forEach((item,index)=>{
@@ -13030,21 +14913,28 @@ function hermesOutputMaterialFor(node){
     if(known)return known;
     return nodes.find(item=>opportunityNodeKind(item)==='result' && item.data?.hermesSourceNodeId===node.id) || null;
 }
-function createHermesOutputMaterial(node,{newVersion=false}={}){
+function createHermesOutputMaterial(node,{newVersion=false,followup=null}={}){
     if(!node?.hermesResult || !window.ProductOpportunityWorkflow?.createResult)return null;
     const existing=hermesOutputMaterialFor(node);
-    if(existing && !newVersion){node.hermesOutputNodeId=existing.id;const reportUrl=node.hermesReportUrl || String(node?.hermesResult?.report_preview_url || '');if(reportUrl)existing.data={...(existing.data || {}),htmlReportUrl:reportUrl,content:hermesResultMarkdown(node)};return existing;}
+    if(existing && !newVersion){node.hermesOutputNodeId=existing.id;const reportUrl=node.hermesReportUrl || String(node?.hermesResult?.report_preview_url || '');if(reportUrl)existing.data={...(existing.data || {}),htmlReportUrl:reportUrl,content:hermesResultMarkdown(node,followup?.task || '')};return existing;}
     const prior=nodes.filter(item=>opportunityNodeKind(item)==='result' && item.data?.hermesSourceNodeId===node.id);
     if(newVersion)prior.forEach(item=>{item.status='old';item.data={...(item.data || {}),current:false};});
+    const followupMeta=followup && typeof followup==='object' ? followup : null;
+    const questionLabel=String(followupMeta?.question || '').replace(/\s+/g,' ').trim().slice(0,32);
     const output=window.ProductOpportunityWorkflow.createResult({
         x:Number(node.x || 0)+Math.max(440,Number(node.w || 390)+54),
         y:Number(node.y || 0)+Math.min(180,prior.length*44),
-        title:`Hermes ${node.hermesProfile || '\u5c97\u4f4d\u5206\u6790'}\uff5c\u8f93\u51fa\u7d20\u6750`,
+        title:followupMeta ? `\u8ffd\u95ee\u5206\u6790\uff5c${questionLabel || '\u6d3e\u751f\u62a5\u544a'}` : `Hermes ${node.hermesProfile || '\u5c97\u4f4d\u5206\u6790'}\uff5c\u8f93\u51fa\u7d20\u6750`,
         status:'current',
-        data:{parentNodeId:node.id,hermesSourceNodeId:node.id,hermesProfile:node.hermesProfile || '',hermesTaskId:node.hermesTaskId || '',hermesSessionId:node.hermesSessionId || '',htmlReportUrl:node.hermesReportUrl || String(node?.hermesResult?.report_preview_url || ''),content:hermesResultMarkdown(node),outputFields:{},outputVersion:prior.length+1,current:true,source:'hermes-agent'}
+        data:{parentNodeId:node.id,hermesSourceNodeId:node.id,hermesProfile:node.hermesProfile || '',hermesTaskId:node.hermesTaskId || '',hermesSessionId:node.hermesSessionId || '',htmlReportUrl:node.hermesReportUrl || String(node?.hermesResult?.report_preview_url || ''),content:hermesResultMarkdown(node,followupMeta?.task || ''),outputFields:{},outputVersion:prior.length+1,current:true,source:'hermes-agent',isFollowup:Boolean(followupMeta),followupQuestion:followupMeta?.question || '',followupScope:followupMeta?.scope || '',followupDataSnapshotAt:followupMeta?.dataSnapshotAt || '',parentResultId:followupMeta?.parentOutputId || ''}
     });
     nodes.push(output);
     if(!connections.some(edge=>edge?.from===node.id && edge?.to===output.id))connections.push({id:uid('c'),from:node.id,to:output.id,channel:'opportunity',relation:'produces',label:opportunityRelationLabel('produces')});
+    if(followupMeta?.parentOutputId){
+        const parent=nodes.find(item=>item.id===followupMeta.parentOutputId);
+        if(parent && !connections.some(edge=>edge?.from===parent.id && edge?.to===output.id))connections.push({id:uid('c'),from:parent.id,to:output.id,channel:'opportunity',relation:'followup',label:opportunityRelationLabel('followup')});
+        if(parent)parent.data={...(parent.data || {}),followupResultIds:[...new Set([...(parent.data?.followupResultIds || []),output.id])]};
+    }
     node.hermesOutputNodeId=output.id;
     return output;
 }
@@ -13064,11 +14954,28 @@ function focusHermesOutputMaterial(nodeId){
     if(!output)return;
     selected.clear();selected.add(output.id);focusCanvasNode(output.id);refreshSelectionVisuals();render();
 }
+function openHermesFollowupFromNode(nodeId){
+    const source=nodes.find(item=>item.id===nodeId && item.type==='hermes-agent');
+    const output=hermesOutputMaterialFor(source);
+    if(!source || !output){
+        alert('请先完成一次 Hermes 数据分析，再发起追问。');
+        return;
+    }
+    openOpportunityResultReader(output,{forceMarkdown:true});
+    const reader=document.getElementById('opportunityResultReader');
+    const content=reader?.querySelector('.opportunity-result-reader-content');
+    if(reader && content)openHermesFollowupDrawer(output,reader,content);
+}
 function hermesResultHtml(node){
     const result = node.hermesResult;
     if(!result) return hermesSessionHtml(node);
     const output=hermesOutputMaterialFor(node);
-    if(output)return '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding-top:9px;border-top:1px solid rgba(148,163,184,.28);font-size:11px;color:#334155"><span>已生成输出素材卡，可双击富文本阅读。</span><button type="button" class="secondary-btn" data-hermes-open-output style="height:28px;padding:0 8px;font-size:11px">查看输出</button></div>' + hermesSessionHtml(node);
+    if(output){
+        const isDataOps=activeHermesProfileId(node.hermesProfile)==='dataops';
+        const followupHint=isDataOps ? '；可直接发起可追溯的追问分析' : '';
+        const followupButton=isDataOps ? '<button type="button" class="secondary-btn" data-hermes-followup-output style="height:28px;padding:0 8px;font-size:11px">追问分析</button>' : '';
+        return '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding-top:9px;border-top:1px solid rgba(148,163,184,.28);font-size:11px;color:#334155"><span>已生成输出素材卡，可双击富文本阅读' + followupHint + '。</span><span style="display:flex;gap:6px;flex:0 0 auto">' + followupButton + '<button type="button" class="secondary-btn" data-hermes-open-output style="height:28px;padding:0 8px;font-size:11px">查看输出</button></span></div>' + hermesSessionHtml(node);
+    }
     const recommendations = Array.isArray(result.recommendations) ? result.recommendations : [];
     const gaps = Array.isArray(result.gaps) ? result.gaps : [];
     const cards = recommendations.map((item, index) => '<div style="border:1px solid rgba(148,163,184,.42);border-radius:10px;padding:9px;margin-top:8px;background:rgba(248,250,252,.7)">'
@@ -13081,6 +14988,8 @@ function hermesResultHtml(node){
     const wrap = document.createElement('div');
     wrap.className = 'llm-body';
     const cards = hermesInputCards(node);
+    if(isDataCanvas() && node.hermesProfile !== 'dataops') node.hermesProfile = 'dataops';
+    const profiles = isDataCanvas() ? hermesProfiles().filter(profile => profile.id === 'dataops') : hermesProfiles();
     const activeProfile=activeHermesProfileId(node.hermesProfile);
     const options = hermesProfiles().map(profile => '<option value="' + escapeAttr(profile.id) + '"' + (activeProfile === profile.id ? ' selected' : '') + (profile.available === false ? ' disabled' : '') + '>' + escapeHtml(profile.label || profile.id) + '</option>').join('');
     wrap.innerHTML = '<div style="font-size:11px;color:#64748b;line-height:1.45;margin-bottom:8px">\u4f7f\u7528\u672c\u673a Hermes \u5c97\u4f4d\u8bfb\u53d6\u8fde\u63a5\u7d20\u6750\uff0c\u53ea\u8fd4\u56de\u5efa\u8bae\uff0c\u4e0d\u4f1a\u81ea\u52a8\u6539\u56fe\u6216\u4fee\u6539\u7d20\u6750\u3002</div>'
@@ -13106,6 +15015,7 @@ function hermesResultHtml(node){
     wrap.querySelectorAll('[data-hermes-adopt-task]').forEach(button => button.onclick = event => { event.stopPropagation(); adoptHermesRecommendation(node.id, Number(button.dataset.hermesAdoptTask), 'task'); });
     wrap.querySelectorAll('[data-hermes-open-session]').forEach(button => button.onclick = event => { event.stopPropagation(); openHermesAgentSession(node.id); });
     wrap.querySelectorAll('[data-hermes-open-output]').forEach(button => button.onclick = event => { event.stopPropagation(); focusHermesOutputMaterial(node.id); });
+    wrap.querySelectorAll('[data-hermes-followup-output]').forEach(button => button.onclick = event => { event.stopPropagation(); openHermesFollowupFromNode(node.id); });
     wrap.querySelectorAll('[data-hermes-save-memory]').forEach(button => button.onclick = event => { event.stopPropagation(); saveHermesAgentMemory(node.id); });
     wrap.querySelectorAll('[data-hermes-new-session]').forEach(button => button.onclick = event => { event.stopPropagation(); startNewHermesSession(node.id); });
     if(!hermesProfilesCache && !hermesProfileRefreshPendingNodes.has(node.id)){
@@ -13168,19 +15078,27 @@ function startNewHermesSession(nodeId){
     node.hermesSessionId = '';
     scheduleSave();
     refreshNodes([node.id]);
-}async function runHermesAgentNode(nodeId){
+}async function runHermesAgentNode(nodeId,options={}){
     const node = nodes.find(item => item.id === nodeId);
     if(!node || node.running) return;
-    const task = String(node.hermesTask || '').trim();
+    const task = String(options.task || node.hermesTask || '').trim();
     if(!task){ alert('\u8bf7\u5148\u586b\u5199 Hermes \u5206\u6790\u4efb\u52a1\u3002'); return; }
-    node.running = true; node.runStatus = 'running'; node.hermesError = ''; refreshNodes([node.id]);
+    const followup=options.followup && typeof options.followup==='object' ? {...options.followup,task} : null;
+    const contextCards=Array.isArray(options.contextCards) && options.contextCards.length ? options.contextCards : hermesInputCards(node);
+    node.running = true; node.runStatus = 'running'; node.hermesError = ''; node.hermesLastTask=task; node.hermesLastFollowup=followup; refreshNodes([node.id]);
+    let outputMaterial = null;
     try {
-        const response = await fetch('/api/hermes-agent/tasks', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({profile:activeHermesProfileId(node.hermesProfile), task, canvas_id:canvas && canvas.id || '', session_id:node.hermesSessionId || '', context:{canvas_id:canvas && canvas.id || '', cards:hermesInputCards(node)}})});
+        const response = await fetch('/api/hermes-agent/tasks', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({profile:activeHermesProfileId(node.hermesProfile), task, canvas_id:canvas && canvas.id || '', session_id:node.hermesSessionId || '', context:{canvas_id:canvas && canvas.id || '', cards:contextCards}})});
         if(!response.ok) throw new Error(await responseErrorMessage(response, 'Hermes task creation failed'));
         const created = await response.json();
         node.hermesTaskId = created.task_id || '';
         let status = created;
-        for(let attempt = 0; attempt < 250; attempt++){
+        // The local Hermes runner permits up to eight minutes for a large,
+        // evidence-backed data analysis. Keep the browser poll window slightly
+        // longer so it receives the runner's real final state instead of
+        // presenting a misleading client-side timeout.
+        const maxHermesPollAttempts = 430;
+        for(let attempt = 0; attempt < maxHermesPollAttempts; attempt++){
             await new Promise(resolve => setTimeout(resolve, 1200));
             const taskResponse = await fetch('/api/hermes-agent/tasks/' + encodeURIComponent(node.hermesTaskId));
             if(!taskResponse.ok) throw new Error(await responseErrorMessage(taskResponse, 'Hermes task lookup failed'));
@@ -13195,25 +15113,36 @@ function startNewHermesSession(nodeId){
         }
         node.hermesResult = status.result || null;
         node.hermesReportUrl = String(status.report_preview_url || node.hermesResult?.report_preview_url || '').trim();
-        const output=createHermesOutputMaterial(node,{newVersion:true});
-        if(output){selected.clear();selected.add(output.id);}
+        outputMaterial=createHermesOutputMaterial(node,{newVersion:true,followup});
+        if(outputMaterial){selected.clear();selected.add(outputMaterial.id);}
         node.runStatus = 'done';
     } catch(error) {
         node.hermesError = error && error.message || String(error);
         node.runStatus = 'failed';
     } finally {
         node.running = false;
-        refreshNodes([node.id]);
+        if(outputMaterial){
+            render();
+            setTimeout(()=>focusHermesOutputMaterial(node.id), 0);
+        } else {
+            refreshNodes([node.id]);
+        }
         scheduleSave();
     }
 }
 function renderLLMNodePane(container, node){
+    if(isVideoScriptRewriteNode(node)){
+        renderVideoScriptRewritePane(container, node);
+        return;
+    }
     const connectedInput = llmInputText(node);
     const isReadonly = connectedInput.length > 0;
     const inputValue = connectedInput || node.userInput || '';
     const inputHeight = Math.max(70, node.llmInputHeight || 110);
     const outputHeight = Math.max(70, node.llmOutputHeight || 150);
-    const inputPlaceholder = langIsEn() ? 'Type input, or connect a Prompt node…' : '直接输入，或连接提示词节点…';
+    const inputPlaceholder = isVideoScriptRewriteNode(node)
+        ? '填写我品名称、核心卖点、使用场景、产品植入要求与禁用表达；也可连接我品信息/提示词卡。'
+        : (langIsEn() ? 'Type input, or connect a Prompt node…' : '直接输入，或连接提示词节点…');
     container.innerHTML = `
         <div class="llm-pane-label">Input${isReadonly ? ' <span style="font-size:9px;opacity:.5;font-weight:600;text-transform:none;letter-spacing:0">(来自连接)</span>' : ''}</div>
         <textarea class="llm-input-area llm-input-output" style="height:${inputHeight}px; flex:0 0 ${inputHeight}px;" ${isReadonly ? 'readonly' : ''} placeholder="${inputPlaceholder}">${escapeHtml(inputValue)}</textarea>
@@ -13251,6 +15180,59 @@ function renderLLMNodePane(container, node){
             }
         };
     }
+}
+function renderVideoScriptRewritePane(container, node){
+    const analysisReady=Boolean(node.videoScriptAnalysis && Array.isArray(node.videoScriptAnalysis.shots));
+    const inputHeight=Math.max(100, Number(node.llmInputHeight || 130));
+    const outputHeight=Math.max(120, Number(node.llmOutputHeight || 260));
+    const shotCount=Array.isArray(node.videoScriptAnalysis?.shots) ? node.videoScriptAnalysis.shots.length : 0;
+    const summary=String(node.videoScriptAnalysis?.summary || '').trim();
+    const status=analysisReady
+        ? `\u5df2\u5b8c\u6210\u539f\u89c6\u9891\u5206\u6790\uff1a${shotCount}\u4e2a\u955c\u5934${summary ? `\uff0c${escapeHtml(summary.slice(0,72))}` : ''}`
+        : '\u7b2c 1 \u6b65\uff1a\u5148\u8fde\u63a5\u6216\u4e0a\u4f20\u4e00\u4e2a\u89c6\u9891\uff0c\u5206\u6790\u5176\u7d20\u6750\u4e0e\u811a\u672c\u7ed3\u6784\u3002';
+    container.innerHTML=`
+        <div class="llm-pane-label">\u539f\u89c6\u9891\u811a\u672c\u5206\u6790</div>
+        <div style="padding:9px 10px;border:1px solid rgba(16,185,129,.26);border-radius:9px;background:rgba(16,185,129,.055);font-size:10.5px;line-height:1.5;color:#475569">${status}</div>
+        <div class="gen-run-row mt-2">
+            <button class="llm-run" data-video-script-analyse ${node.running ? 'disabled' : ''}><i data-lucide="scan-video" class="w-4 h-4"></i>${node.running ? '\u5904\u7406\u4e2d' : analysisReady ? '\u91cd\u65b0\u5206\u6790\u539f\u89c6\u9891' : '\u5206\u6790\u539f\u89c6\u9891'}</button>
+            ${analysisReady ? '<button class="secondary-btn" type="button" data-video-script-focus>\u67e5\u770b\u5206\u6790\u7d20\u6750</button>' : ''}
+        </div>
+        ${analysisReady ? '<button class="secondary-btn mt-2" type="button" data-video-script-next style="height:34px;width:100%">下一步：填写仿写方向与产品植入</button>' : ''}
+        <div class="llm-pane-label" style="margin-top:12px">\u4eff\u5199\u65b9\u5411\u4e0e\u4ea7\u54c1\u690d\u5165</div>
+        <div style="margin:-4px 0 7px;color:#64748b;font-size:10.5px;line-height:1.45">\u9700\u8981\u7ed9\u4ea7\u54c1\u51fa\u955c\u7684\u955c\u5934\u66ff\u6362\u6211\u54c1\u5305\u88c5\u65f6\uff0c\u53ef\u5728\u8282\u70b9\u9876\u90e8\u7684\u300c\u6211\u54c1\u4ea7\u54c1\u56fe\u300d\u4e2d\u4e0a\u4f20\u6216\u4ece\u8d44\u6e90\u5e93\u9009\u62e9\u3002\u8f93\u51fa\u540e\uff0c\u53ea\u6709\u76f8\u5173\u955c\u5934\u4f1a\u6807\u51fa\u8fd9\u5f20\u53c2\u8003\u56fe\u3002</div>
+        <textarea class="llm-input-area llm-video-script-brief" style="height:${inputHeight}px;flex:0 0 ${inputHeight}px" placeholder="\u8bf7\u8bf4\u660e\u4eff\u5199\u65b9\u5411\u3001\u9700\u8981\u690d\u5165\u7684\u4ea7\u54c1\u540d\u79f0\u4e0e\u57fa\u7840\u4fe1\u606f\u3001\u6838\u5fc3\u5356\u70b9\u3001\u4f7f\u7528\u573a\u666f\uff0c\u4ee5\u53ca\u5fc5\u987b\u907f\u5f00\u7684\u8868\u8fbe\u3002">${escapeHtml(node.userInput || '')}</textarea>
+        <div class="gen-run-row mt-2">
+            <button class="llm-run" data-video-script-rewrite ${(!analysisReady || node.running) ? 'disabled' : ''}><i data-lucide="wand-sparkles" class="w-4 h-4"></i>${node.running ? '\u5904\u7406\u4e2d' : '\u751f\u6210\u4eff\u5199\u811a\u672c\u4e0e\u63d0\u793a\u8bcd'}</button>
+        </div>
+        <div class="llm-pane-label" style="margin-top:10px">\u6700\u65b0\u7ed3\u679c</div>
+        <div class="llm-output-wrap" style="height:${outputHeight}px;flex:0 0 ${outputHeight}px"><div class="llm-output llm-result-output">${escapeHtml(node.outputText || '\u8fd0\u884c\u540e\u4f1a\u5728\u753b\u5e03\u751f\u6210\u72ec\u7acb\u7684\u5206\u6790\u3001\u811a\u672c\u3001\u4eba\u7269\u3001\u573a\u666f\u4e0e\u955c\u5934\u63d0\u793a\u8bcd\u5361\u3002')}</div></div>
+        ${retryBarHtml(node)}
+    `;
+    const brief=container.querySelector('.llm-video-script-brief');
+    bindScrollableText(brief);
+    brief.oninput=event=>{ node.userInput=event.target.value; scheduleSave(); };
+    bindScrollableText(container.querySelector('.llm-result-output'));
+    const analyse=container.querySelector('[data-video-script-analyse]');
+    analyse.onmousedown=event=>event.stopPropagation();
+    analyse.onclick=event=>{ event.stopPropagation(); void runLLMNode(node.id,{videoScriptPhase:'analysis'}); };
+    const rewrite=container.querySelector('[data-video-script-rewrite]');
+    rewrite.onmousedown=event=>event.stopPropagation();
+    rewrite.onclick=event=>{ event.stopPropagation(); void runLLMNode(node.id,{videoScriptPhase:'rewrite'}); };
+    const focus=container.querySelector('[data-video-script-focus]');
+    if(focus){
+        focus.onmousedown=event=>event.stopPropagation();
+        focus.onclick=event=>{ event.stopPropagation(); if(!focusSeedanceVideoBreakdownCards(node.id)) alert('\u6682\u672a\u627e\u5230\u5206\u6790\u7d20\u6750\u5361\u3002'); };
+    }
+    const next=container.querySelector('[data-video-script-next]');
+    if(next){
+        next.onmousedown=event=>event.stopPropagation();
+        next.onclick=event=>{
+            event.stopPropagation();
+            brief?.scrollIntoView({block:'center',behavior:'smooth'});
+            setTimeout(()=>brief?.focus(),180);
+        };
+    }
+    bindCascadeButtons(container,node.id);
 }
 function renderLLMChatPane(container, node){
     const messages = node.messages || [];
@@ -13396,6 +15378,7 @@ function llmInputText(node){
     }).filter(Boolean).join('\n\n');
 }
 function llmInputImages(node){
+    if(!node) return [];
     const urls = [];
     executionConnections().filter(c => c.to === node.id).map(c => nodes.find(n => n.id === c.from)).filter(Boolean).forEach(n => {
         if(n.type === 'image' && n.url && mediaKindForNode(n) === 'image') urls.push(n.url);
@@ -13411,17 +15394,28 @@ function llmInputImages(node){
 }
 function llmInputVideos(node){
     const urls = [];
-    executionConnections().filter(c => c.to === node.id).map(c => nodes.find(n => n.id === c.from)).filter(Boolean).forEach(n => {
-        if(n.type === 'image' && n.url && mediaKindForNode(n) === 'video') urls.push(n.url);
-        if(n.type === 'output' && (n.images||[]).length){
-            const last = [...n.images].reverse().map(outputUrlValue).find(url => url && isVideoUrl(url));
+    const isVideoBreakdown = isVideoBreakdownNode(node);
+    const isVideoScriptRewrite = isVideoScriptRewriteNode(node);
+    const isVideoAnalysis = isSeedanceVideoAnalysisNode(node);
+    const addVideoFromNode = source => {
+        if(!source) return;
+        if(source.type === 'image' && source.url && mediaKindForNode(source) === 'video') urls.push(source.url);
+        const asset = source.data?.asset || {};
+        if(opportunityNodeKind(source) === 'asset' && String(asset.media_kind || asset.mediaKind || '').toLowerCase() === 'video'){
+            const url = String(asset.url || asset.relative_path || '').trim();
+            if(url) urls.push(url);
+        }
+        if(source.type === 'output' && (source.images || []).length){
+            const last = [...source.images].reverse().map(outputUrlValue).find(url => url && isVideoUrl(url));
             if(last) urls.push(last);
         }
-        if(n.type === 'group'){
-            (n.items || []).map(id => nodes.find(x => x.id === id)).filter(x => x?.type === 'image' && x?.url && mediaKindForNode(x) === 'video').forEach(video => urls.push(video.url));
-        }
+    };
+    (connections || []).filter(connection => connection.to === node.id && (isExecutionConnection(connection) || (isVideoAnalysis && connection.channel === 'opportunity'))).map(connection => nodes.find(item => item.id === connection.from)).filter(Boolean).forEach(source => {
+        addVideoFromNode(source);
+        if(source.type === 'group') (source.items || []).map(id => nodes.find(item => item.id === id)).forEach(addVideoFromNode);
+        if(opportunityNodeKind(source) === 'asset_group') opportunityGroupMemberNodes(source).forEach(addVideoFromNode);
     });
-    return urls;
+    return [...new Set(urls.filter(Boolean))];
 }
 function renderGeneratorBody(node){
     const wrap = document.createElement('div');
@@ -13430,16 +15424,23 @@ function renderGeneratorBody(node){
     const ordered = orderedSources(node, inputSources);
     const mediaInputs = ordered.filter(src => src.refs?.some(ref => ['image','video','audio'].includes(mediaKindForRef(ref))));
     const promptInputs = ordered.filter(src => src.prompt && !src.refs?.length);
-    sanitizeImageNodeProviderModel(node);
+    const isGeminiCliImageNode = Boolean(node.geminiCliImageNode);
+    const geminiCliConfig = isGeminiCliImageNode ? enforceGeminiCliImageNodeConfig(node) : null;
+    const geminiCliRestored = sanitizeImageNodeProviderModel(node);
+    if((geminiCliConfig?.changed || geminiCliRestored) && canvas) scheduleSave();
     normalizeApiNodeSizeChoice(node);
+    const geminiCliNotice = isGeminiCliImageNode
+        ? `<div class="text-[11px] leading-5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-2 mb-2 text-blue-800">固定使用本机 Gemini CLI。提示词与参考图会传给 CLI；只有 CLI 实际保存 PNG/JPG 到本地输出目录，任务才会显示为成功。${geminiCliConfig?.error ? `<br><span class="text-red-600">${escapeHtml(geminiCliConfig.error)}</span>` : ''}</div>`
+        : '';
     wrap.innerHTML = `
+        ${geminiCliNotice}
         <div class="prompt-list mb-3"></div>
         <div class="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-2">${tr('canvas.images')}</div>
         <div class="input-list"></div>
         <div class="gen-settings">
             <div class="gen-settings-row">
-                <select class="select-lite provider-select">${providerOptions(node.apiProvider)}</select>
-                <select class="select-lite model-select">${imageModelOptions(node.model, node.apiProvider)}</select>
+                <select class="select-lite provider-select" ${isGeminiCliImageNode ? 'disabled title="Gemini 生图节点固定使用 Gemini CLI"' : ''}>${providerOptions(node.apiProvider)}</select>
+                <select class="select-lite model-select" ${isGeminiCliImageNode ? 'disabled title="Gemini 生图节点固定使用默认模型"' : ''}>${imageModelOptions(node.model, node.apiProvider)}</select>
             </div>
             <div class="gen-settings-row api-size-row">
                 <select class="select-lite resolution compact-select" data-field="resolution">
@@ -15571,7 +17572,11 @@ function opportunityGeneratorMaterialSources(node, visited=new Set(), sourcePref
     if(kind==='asset_group') return opportunityGroupMemberNodes(node).flatMap(member=>opportunityGeneratorMaterialSources(member,nextVisited,`${sourcePrefix}${node.id}:`));
     const sourceId=`${sourcePrefix}${node.id}`;
     if(kind==='asset'){
-        const mediaKind=String(asset.media_kind || asset.mediaKind || '').toLowerCase();const url=String(asset.url || node.url || '').trim();
+        const url=String(asset.url || asset.relative_path || node.url || '').trim();
+        const declaredKind=String(asset.media_kind || asset.mediaKind || node.mediaKind || '').toLowerCase();
+        // Older ordinary canvases may already have an opportunity asset marker but no media_kind.
+        // Fall back to the URL/node classifier so visible image cards still enter generator inputs.
+        const mediaKind=declaredKind || (url ? mediaKindForRef({url}) : '');
         if(mediaKind==='image' && url)return [{id:sourceId,type:'opportunityImage',label:asset.name || node.title || '图片素材',preview:url,refs:[{url,name:asset.name || node.title || '图片素材',kind:'image',nodeId:node.id}],prompt:''}];
         return [];
     }
@@ -15593,7 +17598,7 @@ function generatorInputConnections(gen){
     });
 }
 function generatorSources(gen){
-    return generatorInputConnections(gen).map(c => nodes.find(n => n.id === c.from)).filter(Boolean).map(n => {
+    const sources=generatorInputConnections(gen).map(c => nodes.find(n => n.id === c.from)).filter(Boolean).map(n => {
         const opportunitySources=opportunityGeneratorMaterialSources(n);
         if(opportunitySources.length) return opportunitySources;
         if(n.type === 'output' && (n.images||[]).length){
@@ -15624,6 +17629,8 @@ function generatorSources(gen){
             }
         }
         if(n.type === 'image' && n.url) {
+            const replacementSources=videoBreakdownFrameReplacementSources(n, gen?.videoBreakdown?.replacementStage || 'combined');
+            if(replacementSources) return replacementSources;
             const kind = mediaKindForNode(n);
             return {id:n.id, type:kind, label:n.name || kind, preview:n.url, refs:[{url:n.url, name:n.name || kind, role:n.role || '', kind}], prompt:''};
         }
@@ -15682,6 +17689,11 @@ function generatorSources(gen){
         if(n.type === 'llm' && (n.mode || 'node') === 'node' && n.outputText) return {id:n.id, type:'llm', label:(n.outputText || 'LLM').slice(0, 32), refs:[], prompt:n.outputText || ''};
         return null;
     }).flat().filter(Boolean);
+    const replacementPrompt=String(gen?.videoBreakdown?.replacementPrompt || '').trim();
+    if(replacementPrompt){
+        sources.push({id:`${gen.id}:replacement-prompt`,type:'videoBreakdownReplacementPrompt',label:'首帧替换指令',refs:[],prompt:replacementPrompt});
+    }
+    return sources;
 }
 function orderedSources(gen, sources){
     gen.inputs = (gen.inputs || []).filter(id => sources.some(s => s.id === id));
@@ -16394,6 +18406,14 @@ async function runGenerator(genId, opts={}){
     const gen = nodes.find(n => n.id === genId);
     if(isSaimaGenerator(gen)) return runSaimaGenerator(gen, opts);
     if(!gen || (gen.running && !opts.cascade)) return;
+    if(gen.geminiCliImageNode){
+        const configured = enforceGeminiCliImageNodeConfig(gen);
+        if(configured.error){
+            if(opts.cascade) throw new Error(configured.error);
+            showErrorModal(configured.error, 'Gemini 生图未配置');
+            return;
+        }
+    }
     if(isProductOpportunityWorkflow()){
         const configured=opportunityImageModelConfig();
         if(configured.error){
@@ -17434,8 +19454,18 @@ async function runComfyNode(nodeId, opts={}){
 async function callCanvasLLM(node, message, messages=[], options={}){
     let llmProv = resolveChatProviderId(node.llmProvider || 'comfly');
     let model = resolveChatModel(node.model || node.llmMsModel, llmProv);
-    const images = llmInputImages(node);
-    const videos = isVideoBreakdownNode(node) ? videoAnalysisVideoUrls(node) : llmInputVideos(node);    const result = await cascadeFetch('/api/canvas-llm', {
+    const isVideoAnalysis = isSeedanceVideoAnalysisNode(node);
+    const isScriptRewrite = isVideoScriptRewriteNode(node);
+    const scriptPhase = videoScriptPhase(node, options.videoScriptPhase);
+    const requiresVideoFrames = isVideoAnalysis && (!isScriptRewrite || scriptPhase === 'analysis');
+    const preparedFrames = requiresVideoFrames ? seedanceVideoShotAnalysisFrameUrls(node) : [];
+    // Only the separate frame-replacement node consumes identity references.
+    const productImages = isVideoBreakdownNode(node) ? videoAnalysisProductUrls(node) : [];
+    const characterImages = isVideoBreakdownNode(node) ? videoAnalysisCharacterUrls(node) : [];
+    const images = requiresVideoFrames && preparedFrames.length ? preparedFrames : (isScriptRewrite ? [] : llmInputImages(node));
+    const videos = requiresVideoFrames ? (preparedFrames.length ? [] : videoAnalysisVideoUrls(node)) : (isScriptRewrite ? [] : llmInputVideos(node));
+    const videoShots = requiresVideoFrames ? seedanceVideoShotManifest(node) : [];
+    const result = await cascadeFetch('/api/canvas-llm', {
         method:'POST',
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify({
@@ -17443,11 +19473,16 @@ async function callCanvasLLM(node, message, messages=[], options={}){
             model,
             ms_model: llmProv === 'modelscope' ? model : '',
             provider: llmProv,
-            system_prompt:isVideoBreakdownNode(node) ? (node.systemPrompt || '') : (node.systemPrompt || 'You are a helpful assistant.'),
-            analysis_profile:isVideoBreakdownNode(node) ? 'seedance_video_breakdown' : '',
+            system_prompt:isVideoAnalysis ? (node.systemPrompt || '') : (node.systemPrompt || 'You are a helpful assistant.'),
+            analysis_profile:isScriptRewrite ? (scriptPhase === 'analysis' ? 'seedance_video_script_analysis' : 'seedance_video_script_rewrite') : (isVideoAnalysis ? 'seedance_video_breakdown' : ''),
             messages,
             images,
             videos,
+            video_shots:videoShots,
+            product_images:productImages,
+            character_images:characterImages,
+            script_analysis:isScriptRewrite && scriptPhase === 'rewrite' ? videoScriptAnalysisContext(node) : {},
+            json_mode:(requiresVideoFrames && videoShots.length > 0) || (isScriptRewrite && scriptPhase === 'rewrite'),
         })
     }, options).then(async r => {
         if(!r.ok){
@@ -17461,22 +19496,76 @@ async function runLLMNode(nodeId, opts={}){
     const node = nodes.find(n => n.id === nodeId);
     if(!node || (node.running && !opts.cascade)) return;
     const cascadeTargetId = cascadeTargetIdFromOptions(opts);
-    let input = llmInputText(node) || node.userInput || '';
-    if(isVideoBreakdownNode(node) && !videoAnalysisVideoUrls(node).length){
-        if(opts.cascade) throw new Error('视频拆解节点缺少视频输入');
-        alert('请先上传待拆解视频，或连接一个视频素材节点。'); return;
+    const isVideoAnalysis = isSeedanceVideoAnalysisNode(node);
+    const isScriptRewrite = isVideoScriptRewriteNode(node);
+    const scriptPhase = videoScriptPhase(node, opts.videoScriptPhase);
+    const requiresVideoInput = isVideoAnalysis && (!isScriptRewrite || scriptPhase === 'analysis');
+    let input = isScriptRewrite ? String(node.userInput || '').trim() : (llmInputText(node) || node.userInput || '');
+    // Stage one is evidence-only.  Do not let a pre-filled product brief leak
+    // into the source-video observation request.
+    if(isScriptRewrite && scriptPhase === 'analysis') input = '\u53ea\u5206\u6790\u8f93\u5165\u89c6\u9891\u4e2d\u53ef\u6838\u67e5\u7684\u955c\u5934\u3001\u53d9\u4e8b\u7ed3\u6784\u4e0e\u53ef\u89c1\u7d20\u6750\uff1b\u4e0d\u505a\u4eff\u5199\u3001\u4e0d\u690d\u5165\u4ea7\u54c1\u3002';
+    const videoAnalysisLabel = isScriptRewrite
+        ? (scriptPhase === 'analysis' ? '\u539f\u89c6\u9891\u811a\u672c\u5206\u6790' : '\u89c6\u9891\u811a\u672c\u4eff\u5199')
+        : 'Seedance 2.0 \u89c6\u9891\u62c6\u89e3';
+    if(requiresVideoInput && !videoBreakdownModelSupportsFrames(node.llmProvider, node.model)){
+        const suggestedModel = videoBreakdownVisionModel(node.llmProvider);
+        const message = `Seedance 2.0 \u89c6\u9891\u62c6\u89e3\u9700\u8981\u4f7f\u7528\u652f\u6301\u56fe\u50cf\u8f93\u5165\u7684\u6a21\u578b \u8bf7\u9009\u62e9\u89c6\u89c9\u6a21\u578b\u540e\u91cd\u8bd5${suggestedModel ? ` \u5efa\u8bae\u6a21\u578b ${suggestedModel}` : ''}`;
+        if(opts.cascade) throw new Error(message);
+        alert(message); return;
     }
-    if(isVideoBreakdownNode(node) && !input) input = '请按视频拆解规范分析所附视频。';    if(!input){
+    if(requiresVideoInput && !videoAnalysisVideoUrls(node).length){
+        if(opts.cascade) throw new Error(`${videoAnalysisLabel}缺少视频输入`);
+        alert('请先上传待分析视频，或连接一个视频素材节点。'); return;
+    }
+    if(isScriptRewrite && scriptPhase === 'rewrite' && !node.videoScriptAnalysis){
+        const message='\u8bf7\u5148\u5b8c\u6210\u539f\u89c6\u9891\u811a\u672c\u5206\u6790\uff0c\u518d\u751f\u6210\u4eff\u5199\u811a\u672c\u3002';
+        if(opts.cascade) throw new Error(message);
+        alert(message); return;
+    }
+    if(requiresVideoInput && !input) input = isScriptRewrite
+        ? '\u8bf7\u5bf9\u8f93\u5165\u89c6\u9891\u53ea\u505a\u53ef\u6838\u67e5\u7684\u7d20\u6750\u3001\u955c\u5934\u4e0e\u811a\u672c\u5206\u6790\u3002'
+        : '请按视频拆解规范分析所附视频。';
+    if(!input){
         if(opts.cascade) throw new Error('LLM 缺少提示词输入');
         alert(tr('canvas.needPromptToLLM')); return;
     }
     if(!opts.cascade){ node.running = true; refreshNodes([node.id]); }
+    const generatedShotCards=[];
     try {
-        node.outputText = await callCanvasLLM(node, input, [], {cascadeTargetId});
+        if(requiresVideoInput){
+            await prepareSeedanceVideoBreakdown(node, {cascadeTargetId});
+            const preparedShots = seedanceVideoShotManifest(node);
+            const raw = await callCanvasLLM(node, input, [], {cascadeTargetId,videoScriptPhase:scriptPhase});
+            const result = parseSeedanceBreakdownResponse(raw);
+            if(isScriptRewrite){
+                node.videoScriptAnalysis=result;
+                node.videoScriptAnalysisShots=preparedShots;
+                generatedShotCards.push(...materializeVideoScriptAnalysisCards(node, result, preparedShots));
+                node.outputText = formatVideoScriptAnalysisMarkdown(result, preparedShots);
+            } else {
+                generatedShotCards.push(...materializeSeedanceShotCards(node, result, preparedShots));
+                node.outputText = formatSeedanceBreakdownMarkdown(result, preparedShots);
+            }
+            if(!isScriptRewrite && videoAnalysisReplacementRefs(node).length){
+                createSeedanceFrameReplacementTasks(node.id);
+            }
+        } else if(isScriptRewrite){
+            const preparedShots=Array.isArray(node.videoScriptAnalysisShots) && node.videoScriptAnalysisShots.length
+                ? node.videoScriptAnalysisShots : seedanceVideoShotManifest(node);
+            const raw=await callCanvasLLM(node,input,[],{cascadeTargetId,videoScriptPhase:'rewrite'});
+            const result=parseSeedanceBreakdownResponse(raw);
+            generatedShotCards.push(...materializeVideoScriptRewriteCards(node,result,preparedShots));
+            node.outputText=formatVideoScriptRewriteMarkdown(result,preparedShots);
+        } else {
+            node.outputText = await callCanvasLLM(node, input, [], {cascadeTargetId});
+        }
         if(!opts.cascade) node.running = false;
         node.runStatus = 'done'; node.runError = '';
         refreshNodes([node.id]);
         scheduleSave();
+        if(!opts.cascade && isVideoAnalysis && generatedShotCards.length){
+            setTimeout(()=>focusSeedanceVideoBreakdownCards(node.id), 40);
+        }
     } catch(err) {
         if(!opts.cascade) node.running = false;
         if(isCascadeAbortError(err)){
@@ -17962,7 +20051,6 @@ function clearNodeContentBeforeDelete(id){
 function deleteNodeFromButton(id, event){
     event?.preventDefault();
     event?.stopPropagation();
-    if(clearNodeContentBeforeDelete(id)) return;
     deleteNode(id, event);
 }
 function deleteConnection(id, event){
@@ -20277,6 +22365,8 @@ function onNodeResize(e){
     scheduleMinimapRender();
 }
 function startLink(e, originId, originKind){
+    e.preventDefault();
+    clearTemporaryLink();
     e.stopPropagation();
     originKind = originKind || 'out';
     const src = portPoint(originId, originKind);
@@ -20288,7 +22378,7 @@ function startLink(e, originId, originKind){
         tempLink.y2 = p.y;
         renderLinks();
     };
-    window.onmouseup = e2 => {
+    window.onmouseup = e2 => { try {
         const targetKind = originKind === 'out' ? 'in' : 'out';
         const targetPort = nearestPort(e2.clientX, e2.clientY, targetKind);
         const target = targetPort?.closest('.node');
@@ -20332,10 +22422,12 @@ function startLink(e, originId, originKind){
         } else if(originKind === 'in'){
             openLinkCreateMenu(originId, originKind, e2.clientX, e2.clientY);
         }
+    } finally {
         tempLink = null;
         window.onmousemove = null;
         window.onmouseup = null;
-        renderLinks();    };
+        renderLinks();
+    } };
 }
 function nearestPort(clientX, clientY, kind){
     const selector = `.port.${kind}`;
@@ -20399,33 +22491,40 @@ function canConnect(fromId, toId){
         return allowImage || allowPrompt;
     }
     if(to.type === 'llm' || to.type === 'hermes-agent') return ['prompt','loop','promptGroup','llm','image','group','output'].includes(from.type);
-    if(from.type === 'llm') return CANVAS_GENERATOR_TYPES.includes(to.type);
+    if(from.type === 'llm') return CANVAS_GENERATOR_TYPES.includes(to.type) || (isSeedanceVideoAnalysisNode(from) && to.type === 'group');
     if(from.type === 'hermes-agent') return false;
     return CANVAS_GENERATOR_TYPES.includes(to.type) && ['image','prompt','loop','group','promptGroup','output','llm'].includes(from.type);
 }
 function sanitizeConnections(){
-    connections = (connections || []).filter(connection => {
+    const retained=[];
+    const seen=new Set();
+    // Iterate newest-to-oldest so a later local repair wins over an obsolete
+    // duplicate persisted by another browser session.
+    [...(connections || [])].reverse().forEach(connection => {
         if(!connection || !nodes.some(node => node.id === connection.from) || !nodes.some(node => node.id === connection.to) || connection.from === connection.to) return false;
         if(isSemanticConnection(connection)){
             if(connection.channel === 'opportunity'){
                 connection.relation = connection.relation || 'derives';
                 connection.label = connection.label || connection.relation;
                 connection.id = connection.id || uid('c');
-                return true;
-            }
-            if(connection.channel === 'asset'){
+            } else if(connection.channel === 'asset'){
                 connection.relation = connection.relation || 'detail_slice';
                 connection.label = connection.label || connection.relation;
                 connection.id = connection.id || uid('c');
-                return true;
+            } else {
+                connection.relation = window.SaimaWorkflow?.normalizeRelation?.(connection.relation) || connection.relation || 'leads_to';
+                connection.channel = connection.channel === 'semantic' ? 'semantic' : 'saima';
+                connection.id = connection.id || uid('c');
             }
-            connection.relation = window.SaimaWorkflow?.normalizeRelation?.(connection.relation) || connection.relation || 'leads_to';
-            connection.channel = connection.channel === 'semantic' ? 'semantic' : 'saima';
-            connection.id = connection.id || uid('c');
-            return true;
+        } else if(!canConnect(connection.from, connection.to)){
+            return;
         }
-        return canConnect(connection.from, connection.to);
+        const key=classicConnectionKey(connection);
+        if(seen.has(key)) return;
+        seen.add(key);
+        retained.push(connection);
     });
+    connections=retained.reverse();
 }
 function endDrag(event=null){
     const hadContentDrag = Boolean(dragNode || resizeNode || llmPaneDrag || knifeChanged || tempLink);
@@ -21104,7 +23203,7 @@ board.addEventListener('drop', async e => {
             const payload = JSON.parse(e.dataTransfer.getData('application/x-canvas-asset') || '{}');
             if(payload?.url) {
                 if(String(payload.kind || '').toLowerCase() === 'workflow') await importWorkflowAssetUrl(payload.url, payload.name || 'workflow');
-                else createImageCardFromUrl(payload.url, screenToWorld(e.clientX, e.clientY), payload.name || 'asset');
+                else createImageCardFromUrl(payload.url, screenToWorld(e.clientX, e.clientY), payload.name || 'asset', payload.kind || '');
             }
         } catch(err) {}
         return;

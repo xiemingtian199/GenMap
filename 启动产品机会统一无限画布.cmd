@@ -8,7 +8,7 @@ if not exist "%PYEXE%" (
   pause
   exit /b 1
 )
-powershell -NoProfile -Command "$listener = Get-NetTCPConnection -LocalPort %PRODUCT_OPPORTUNITY_PORT% -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; if ($listener) { exit 0 } else { exit 1 }" >nul 2>&1
+powershell -NoProfile -Command "$listener = Get-NetTCPConnection -LocalPort %PRODUCT_OPPORTUNITY_PORT% -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not $listener) { exit 1 }; try { $server = Get-Process -Id $listener.OwningProcess -ErrorAction Stop; $source = Get-Item '%~dp0main.py' -ErrorAction Stop; if ($server.StartTime -lt $source.LastWriteTime) { Stop-Process -Id $server.Id -Force; Start-Sleep -Milliseconds 500; exit 1 } } catch {}; exit 0" >nul 2>&1
 if not errorlevel 1 (
   if not "%PRODUCT_OPPORTUNITY_NO_BROWSER%"=="1" start "" "http://127.0.0.1:%PRODUCT_OPPORTUNITY_PORT%/?ui=20260727.1"
   exit /b 0

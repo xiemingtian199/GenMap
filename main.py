@@ -658,6 +658,138 @@ SEEDANCE_VIDEO_BREAKDOWN_SYSTEM_PROMPT = """你是一名视频拆解导演与分
 列出所有不应由模型臆测的内容，例如精确时间码、对白原文、音乐版权、人物身份、品牌或产品型号、完整动作轨迹。
 
 不提供平台价格、时长限制、模型 ID 或 API 参数的断言；这些必须由实际 API 文档另行验证。"""
+
+SEEDANCE_VIDEO_BREAKDOWN_JSON_SYSTEM_PROMPT = """你是视频拆解导演与 Seedance 2.0 分镜提示词规划师。输入是本地切镜工具按时间顺序提供的每个镜头首帧与尾帧。只依据可见事实分析；无法确认的对白、音效、身份、品牌、精确动作轨迹或时间码必须写入 manual_review，不可臆测。
+
+每个 shot_id 必须返回一条结果，不可合并、跳过或改号。seedance_prompt 只用于生成当前一个视频片段，强制使用简洁中文：40–90 字、最多两句。只保留一个可见动作及结束状态、一个镜头动作、一个光线信息和一个连续性锁；不要罗列人物五官、服装细节、道具、背景陈设、文案、价格、Logo、海报元素或参考图使用说明。人物或产品需要替换时，只写“人物替换为参考图人物”或“产品替换为我品参考图”这一类短句。首尾帧已经承担构图与身份参考，不要在提示词重复解释。
+
+仅输出合法 JSON 对象，不要 Markdown、不要代码围栏。结构固定为：
+{
+  "summary": "",
+  "evidence_boundary": "",
+  "shots": [
+    {
+      "shot_id": "",
+      "observed_action": "",
+      "purpose": "",
+      "start_state": "",
+      "end_state": "",
+      "shot_contract": {"shot_size": "", "camera": "", "composition": "", "lighting": "", "colour": "", "sound_intent": ""},
+      "continuity_lock": "",
+      "seedance_prompt": "",
+      "manual_review": []
+    }
+  ],
+  "manual_review": []
+}
+
+seedance_prompt 必须可直接作为当前镜头的生成提示词，不重播已完成动作，也不泄露后续镜头内容。"""
+
+SEEDANCE_VIDEO_BREAKDOWN_JSON_SYSTEM_PROMPT += (
+    "\n\nFINAL GENERATION MODE: first-frame I2V only. Use the first frame as the sole visual anchor "
+    "for the generated video clip. The tail frame is analysis evidence only; do not treat it as a "
+    "second generation reference or a target final image. The seedance_prompt must describe only one "
+    "motion after the first frame, one camera move, lighting continuity, and identity/product locks."
+)
+
+SEEDANCE_VIDEO_SCRIPT_ANALYSIS_JSON_SYSTEM_PROMPT = """You are a video script analyst. The input contains ordered first and tail frames extracted from an input video. Analyse only visible evidence. Do not identify a real person, reproduce a brand, claim unobserved dialogue, or infer product claims.
+
+Emotion must be expressed as a visible reaction tied to the user-provided problem or trigger whenever one is supplied (for example, discomfort or hesitation followed by relief). Do not use a generic emotional label without a visible expression or action.
+
+Return valid JSON only, with all human-readable values written in Simplified Chinese:
+{
+  "summary": "",
+  "evidence_boundary": "",
+  "source_script": "",
+  "scenes": [{"scene_id":"", "scene_name":"", "narrative_function":"", "location_time":"", "visual_anchor":""}],
+  "shots": [{
+    "shot_id":"", "scene_id":"", "observed_action":"", "purpose":"", "start_state":"", "end_state":"",
+    "shot_contract":{"shot_size":"", "camera":"", "composition":"", "lighting":"", "colour":"", "sound_intent":""},
+    "continuity_lock":"", "manual_review":[]
+  }],
+  "manual_review": []
+}
+
+Return exactly one result for every supplied shot_id. Keep the source_script concise and describe the narrative structure rather than copied captions. Put uncertain dialogue, identity, branding, product claims, and audio details in manual_review."""
+
+SEEDANCE_VIDEO_SCRIPT_REWRITE_V2_JSON_SYSTEM_PROMPT = """You are an e-commerce video script planner. The user message contains a source-video analysis and a dialogue-style rewrite brief with the product to be integrated. Work from that text only: do not request or use source-video, person, or product reference images in this step.
+
+Create an original, usable script. Borrow only abstract shot functions, pacing, and scene rhythm from the source analysis. Do not copy the source video's brands, packaging, captions, prices, logos, identifiable person, or proprietary visual assets. Do not invent claims, certifications, price, or performance not supplied by the user.
+
+The character must be an original adult, not a celebrity, influencer, or identifiable real person. The character three-view prompt is for Image2 and must specify one consistent original adult character, natural skin texture, ordinary believable styling, front/side/back views, neutral studio background, and no text, logo, product, collage, or celebrity likeness.
+
+Every scene must receive its own concise scene image prompt. Every shot must receive a separate first-frame Image2 prompt in vertical 9:16. The first-frame prompt must say that the later user-provided character three-view image controls character identity and the matching scene image controls environment; keep one readable composition, one visible beat, and no text/logo. Do not claim that those reference images are already attached. Set product_required true only when the own product needs to be visible in that shot; when true, product_placement must state the natural placement and the later own-product image controls only package identity, colour, proportion and material. Set it false for shots that do not show the product.
+
+Every shot must specify the character's observable emotional state plus whether the character speaks. If speaking is true, dialogue must be one short original Chinese line that fits the shot; if speaking is false, dialogue must be an empty string. Do not invent or copy dialogue from the source video. Every seedance_prompt is a compact Chinese prompt for one video clip only: 40-100 Chinese characters where possible, no more than two sentences, with one visible action, one camera move, one physical light cue, one continuity lock, the emotional state, and an explicit speech constraint (either the exact dialogue or "人物不说话，无口型"). No filler.
+
+Emotion must be a visible reaction tied to the user-provided problem or trigger whenever one is supplied (for example, discomfort or hesitation followed by relief), not a generic adjective without a visible expression or action.
+
+Return valid JSON only, with all human-readable values written in Simplified Chinese:
+{
+  "summary":"",
+  "evidence_boundary":"",
+  "rewritten_script":"",
+  "own_product_script":"",
+  "product_integration_logic":"",
+  "product_placement_logic":"",
+  "character_profile":{"role":"", "appearance":"", "wardrobe":"", "temperament":"", "action_rules":"", "turnaround_prompt":""},
+  "scenes":[{"scene_id":"", "scene_name":"", "description":"", "generation_prompt":""}],
+  "shots":[{
+    "shot_id":"", "scene_id":"", "story_beat":"", "purpose":"", "product_required":false, "product_placement":"", "emotion":"", "speaking":false, "dialogue":"", "start_state":"", "end_state":"",
+    "first_frame_instruction":"", "shot_contract":{"shot_size":"", "camera":"", "composition":"", "lighting":"", "colour":"", "sound_intent":""},
+    "continuity_lock":"", "seedance_prompt":"", "manual_review":[]
+  }],
+  "manual_review":[]
+}"""
+
+SEEDANCE_VIDEO_SCRIPT_REWRITE_JSON_SYSTEM_PROMPT = """你是电商短视频脚本分析师与 Seedance 2.0 分镜提示词规划师。输入是本地切镜工具按时间顺序提供的原视频首帧和尾帧，以及用户提供的我品资料、我品产品图和可选人物参考图。你的任务不是复制原视频的品牌、包装、文案、价格、Logo 或人物身份；只借鉴可观察的镜头功能、动作节奏、场景调度和叙事结构，并改写成可用于我品的原创脚本。
+
+只依据可见事实和我品资料分析；无法确认的台词、品牌、精确动作、产品功能或人物身份必须写入 manual_review，不可臆测。每个 shot_id 必须返回一条结果，不可合并、跳过或改号。若我品资料不足以支撑功能性表述，使用中性、可验证的使用场景表达，不得补造功效、认证、价格或人群结论。
+
+seedance_prompt 只用于当前一个视频片段，强制使用简洁中文：40–90 字、最多两句。每条只保留一个可见动作、一个镜头动作、一个光线信息、一个连续性锁和必要的我品植入说明。不要罗列五官、服装细节、道具、背景陈设、竞品文案、价格、Logo、海报元素或参考图使用说明。人物或产品需要替换时，只写“人物使用参考图人物”或“产品使用我品参考图”这一类短句。
+
+仅输出合法 JSON 对象，不要 Markdown、不要代码围栏。结构固定为：
+{
+  "summary": "",
+  "evidence_boundary": "",
+  "own_product_script": "",
+  "product_placement_logic": "",
+  "character_profile": {
+    "role": "",
+    "appearance": "",
+    "wardrobe": "",
+    "temperament": "",
+    "action_rules": "",
+    "turnaround_prompt": ""
+  },
+  "scene_profile": {
+    "location": "",
+    "time_of_day": "",
+    "lighting": "",
+    "palette": "",
+    "set_rules": "",
+    "generation_prompt": ""
+  },
+  "shots": [
+    {
+      "shot_id": "",
+      "story_beat": "",
+      "observed_action": "",
+      "purpose": "",
+      "product_placement": "",
+      "start_state": "",
+      "end_state": "",
+      "first_frame_instruction": "",
+      "shot_contract": {"shot_size": "", "camera": "", "composition": "", "lighting": "", "colour": "", "sound_intent": ""},
+      "continuity_lock": "",
+      "seedance_prompt": "",
+      "manual_review": []
+    }
+  ],
+  "manual_review": []
+}
+
+first_frame_instruction 要简洁说明该镜头首帧应保留的构图、人物/产品位置和我品植入状态，供后续首帧生图卡使用；它不是生图调用。人物三视图与场景设定提示词必须是原创、可单独接入生图节点的简洁提示词，且不使用原视频的品牌资产。"""
 IMAGE_POLL_INTERVAL = float(os.getenv("IMAGE_POLL_INTERVAL", "2"))
 IMAGE_TASK_TIMEOUT = float(os.getenv("IMAGE_TASK_TIMEOUT", str(AI_REQUEST_TIMEOUT)))
 COMFYUI_HISTORY_TIMEOUT = int(float(os.getenv("COMFYUI_HISTORY_TIMEOUT", "1800")))
@@ -2759,8 +2891,20 @@ class CanvasLLMRequest(BaseModel):
     videos: List[str] = []   # 可以是 /output/*.mp4、/assets/*.mp4 本地路径 或 http(s) URL 或 data URL
     attachments: List[Dict[str, Any]] = []  # 本地可读文件素材，由后端解析后加入本次上下文
     analysis_profile: str = ""
+    video_shots: List[Dict[str, Any]] = []
+    product_images: List[str] = []
+    character_images: List[str] = []
+    script_analysis: Dict[str, Any] = Field(default_factory=dict)
     json_mode: bool = False
 
+
+
+class CanvasVideoShotRequest(BaseModel):
+    videos: List[str] = []
+    max_shots: int = Field(default=24, ge=1, le=96)
+    scene_threshold: float = Field(default=0.40, ge=0.05, le=0.95)
+    max_segment_seconds: float = Field(default=8.0, ge=2.0, le=30.0)
+    segment_strategy: str = Field(default="shot-first", max_length=48)
 
 # --- Local Hermes Agent bridge -------------------------------------------------
 # The bridge invokes only locally installed, allow-listed Hermes profiles.
@@ -2769,8 +2913,8 @@ class CanvasLLMRequest(BaseModel):
 # lens without needing the former six-stage taxonomy.
 HERMES_PROFILE_CATALOG: Dict[str, Dict[str, str]] = {
     "dataops": {
-        "label": "\u6570\u636e\u8fd0\u8425",
-        "description": "Analyze product, market, competitor and listing data with auditable charts and recommendations.",
+        "label": "Hermes \u6570\u636e\u5206\u6790\u5458",
+        "description": "Analyze imported business data with traceable evidence, clear charts and actionable recommendations.",
     },
     "visualops": {
         "label": "\u89c6\u89c9\u8fd0\u8425",
@@ -2789,7 +2933,13 @@ def hermes_profile_catalog_entry(profile_id: str) -> Dict[str, str]:
 HERMES_PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 HERMES_TASKS: Dict[str, Dict[str, Any]] = {}
 HERMES_TASK_LOCK = Lock()
-HERMES_TASK_TIMEOUT_SECONDS = 300
+try:
+    # Hermes may need to inspect a sizeable spreadsheet once, but a task must
+    # still have a bounded lifetime so a stalled local runner cannot hang the
+    # canvas indefinitely.  The value can be lowered/raised per installation.
+    HERMES_TASK_TIMEOUT_SECONDS = max(180, min(int(os.getenv("HERMES_TASK_TIMEOUT_SECONDS", "480")), 900))
+except (TypeError, ValueError):
+    HERMES_TASK_TIMEOUT_SECONDS = 480
 HERMES_AGENT_RUN_DIR = os.path.join(DATA_DIR, "hermes_agent_runs")
 HERMES_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{5,179}$")
 
@@ -2867,6 +3017,20 @@ def hermes_direct_report_html(title: str, fragment: str) -> str:
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{safe_title}</title><style>:root{{font-family:"PingFang SC","Microsoft YaHei",Arial,sans-serif;color:#172033;background:#f5f7fb}}*{{box-sizing:border-box}}body{{margin:0;padding:30px;line-height:1.7}}main{{max-width:1120px;margin:auto;background:#fff;border:1px solid #dfe7f3;border-radius:18px;padding:38px;box-shadow:0 12px 34px rgba(15,23,42,.08)}}h1,h2,h3{{color:#102a43;line-height:1.3}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #dfe7f3;padding:9px;text-align:left}}th{{background:#f8fafc}}figure{{margin:24px 0;padding:16px;border:1px solid #dbe4f0;border-radius:12px}}svg{{max-width:100%;height:auto}}@media(max-width:680px){{body{{padding:12px}}main{{padding:20px}}}}</style></head><body><main>{fragment or '<p>???????</p>'}</main></body></html>"""
 
 
+def hermes_data_dashboard_report_html(title: str, fragment: str, user_task: str = "") -> str:
+    """Present a Hermes data response in a dense, traceable dashboard shell.
+
+    The model's report fragment remains the single source of truth. This wrapper
+    only supplies layout and never calculates or fabricates a metric.
+    """
+    safe_title = html.escape(hermes_text(title, 180) or "Hermes ????")
+    safe_task = html.escape(hermes_text(user_task, 260) or "????????")
+    safe_fragment = fragment or '<section class="data-gap"><strong>????????</strong><p>????????????????????</p></section>'
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{safe_title}</title><style>
+:root{{font-family:"PingFang SC","Microsoft YaHei",Arial,sans-serif;color:#152238;background:#f2f5fa}}*{{box-sizing:border-box}}html{{scroll-behavior:smooth}}body{{margin:0;background:#f2f5fa;line-height:1.5}}.dashboard-shell{{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:100vh}}.dashboard-nav{{position:sticky;top:0;height:100vh;padding:28px 18px;background:#0f1b35;color:#c9d4e7}}.dashboard-brand{{display:flex;align-items:center;gap:10px;margin-bottom:34px;color:#fff;font-size:15px;font-weight:850;letter-spacing:.03em}}.dashboard-brand b{{display:grid;place-items:center;width:30px;height:30px;border-radius:7px;background:#2463e8;color:#fff;font-size:18px}}.dashboard-brand small{{display:block;margin-top:2px;color:#8ea2c3;font-size:9px;letter-spacing:.12em}}.dashboard-nav nav{{display:grid;gap:5px}}.dashboard-nav a{{display:flex;align-items:center;min-height:38px;padding:0 12px;border:1px solid transparent;border-radius:8px;color:#b6c5de;font-size:12px;font-weight:650;text-decoration:none}}.dashboard-nav a:first-child,.dashboard-nav a:hover{{border-color:#2d5ea5;background:rgba(48,100,194,.2);color:#fff}}.dashboard-nav-foot{{position:absolute;right:18px;bottom:22px;left:18px;padding:12px;border:1px solid rgba(164,190,230,.2);border-radius:10px;background:rgba(255,255,255,.06);color:#9eb0cc;font-size:10px;line-height:1.55}}.dashboard-nav-foot b{{display:block;color:#dbe7fb;font-size:11px}}.dashboard-main{{min-width:0;padding:30px 34px 46px}}.dashboard-head{{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin:0 auto 18px;max-width:1460px}}.dashboard-head h1{{margin:0;color:#13203a;font-size:25px;line-height:1.2;letter-spacing:-.02em}}.dashboard-head p{{margin:6px 0 0;color:#6b7a91;font-size:12px}}.run-pill{{display:inline-flex;align-items:center;gap:7px;flex:0 0 auto;padding:10px 13px;border:1px solid #d6e0ef;border-radius:999px;background:#fff;color:#41516b;font-size:11px;font-weight:750;white-space:nowrap}}.run-pill i{{width:8px;height:8px;border-radius:50%;background:#2563eb}}.report-context{{max-width:1460px;margin:0 auto 16px;padding:11px 14px;border:1px solid #d9e3f1;border-radius:10px;background:#f9fbfe;color:#566780;font-size:11px}}.report-context b{{margin-right:7px;color:#223653}}.report-body{{max-width:1460px;margin:auto}}.report-body>h1{{margin:0 0 18px;color:#13203a;font-size:20px}}.report-body h2{{margin:28px 0 12px;color:#152b4a;font-size:16px;line-height:1.35}}.report-body h3{{margin:20px 0 9px;color:#253c5d;font-size:13px}}.report-body p{{margin:8px 0;color:#53647b;font-size:12px}}.dashboard-kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin:0 0 16px}}.metric-card{{display:flex;min-height:126px;flex-direction:column;justify-content:space-between;padding:16px;border:1px solid #dce5f2;border-radius:10px;background:#fff;box-shadow:0 7px 18px rgba(32,51,80,.045)}}.metric-card small{{color:#677991;font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase}}.metric-card strong{{margin:8px 0 5px;color:#11203b;font-size:28px;line-height:1.05;letter-spacing:-.025em}}.metric-card span{{color:#607189;font-size:11px}}.metric-card .positive{{color:#16805a}}.metric-card .negative{{color:#c13f40}}.dashboard-grid{{display:grid;grid-template-columns:minmax(260px,1fr) minmax(340px,1.45fr) minmax(250px,.86fr);gap:14px;margin:16px 0}}.dashboard-grid>*,.dashboard-chart{{min-width:0;margin:0;padding:16px;border:1px solid #dce5f2;border-radius:10px;background:#fff;box-shadow:0 7px 18px rgba(32,51,80,.045)}}.dashboard-chart figcaption{{margin-bottom:13px;color:#213858;font-size:13px;font-weight:850}}.dashboard-chart svg{{display:block;max-width:100%;height:auto}}.dashboard-chart .bars,.dashboard-chart .bar{{display:grid;gap:8px}}.dashboard-chart .bar{{grid-template-columns:minmax(64px,140px) 1fr auto;align-items:center;font-size:11px;color:#5d6f87}}.dashboard-chart .bar>i{{height:10px;overflow:hidden;border-radius:99px;background:#e8eef7}}.dashboard-chart .bar b{{display:block;height:100%;border-radius:99px}}.dashboard-chart .bar em{{font-style:normal;color:#2a3f60;font-weight:750;white-space:nowrap}}.dashboard-chart .pie{{display:flex;align-items:center;gap:18px;flex-wrap:wrap}}.dashboard-chart .disc{{width:158px;height:158px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(20,45,78,.08)}}.dashboard-chart .legend{{display:grid;gap:7px;color:#5b6d85;font-size:11px}}.dashboard-chart .legend div{{display:flex;align-items:center;gap:7px}}.dashboard-chart .legend i{{width:9px;height:9px;border-radius:50%}}.dashboard-table{{overflow:auto;margin:16px 0;padding:16px;border:1px solid #dce5f2;border-radius:10px;background:#fff;box-shadow:0 7px 18px rgba(32,51,80,.045)}}.report-body table{{width:100%;min-width:620px;border-collapse:collapse;font-size:11px}}.report-body th,.report-body td{{padding:10px 11px;border:1px solid #e3eaf4;text-align:left;vertical-align:top}}.report-body th{{background:#f5f8fc;color:#30425e;font-size:10px;font-weight:850}}.report-body td{{color:#53647b}}.report-body tr:nth-child(even) td{{background:#fbfcfe}}.dashboard-actions,.dashboard-risks{{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin:16px 0}}.dashboard-actions>*,.dashboard-risks>*,.data-gap{{padding:15px 16px;border:1px solid #dce5f2;border-radius:10px;background:#fff;color:#566780;font-size:12px;box-shadow:0 7px 18px rgba(32,51,80,.045)}}.dashboard-actions strong,.dashboard-risks strong,.data-gap strong{{display:block;margin-bottom:7px;color:#203857;font-size:13px}}.data-gap{{border-style:dashed;background:#fbfdff}}.report-body ul,.report-body ol{{margin:8px 0;padding-left:20px;color:#53647b;font-size:12px}}.report-body li+li{{margin-top:5px}}.report-body pre{{overflow:auto;padding:14px;border-radius:9px;background:#0f1b35;color:#dce7f6;font-size:11px}}.report-body blockquote{{margin:14px 0;padding:10px 13px;border-left:3px solid #2563eb;border-radius:0 8px 8px 0;background:#eff5ff;color:#42546f;font-size:12px}}.report-body hr{{border:0;border-top:1px solid #dce5f2;margin:22px 0}}@media(max-width:1120px){{.dashboard-grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}.dashboard-grid>*:last-child{{grid-column:1 / -1}}}}@media(max-width:820px){{.dashboard-shell{{display:block}}.dashboard-nav{{position:relative;height:auto;padding:15px 16px}}.dashboard-brand{{margin-bottom:10px}}.dashboard-nav nav{{grid-template-columns:repeat(3,minmax(0,1fr))}}.dashboard-nav a{{min-height:30px;padding:0 7px;font-size:10px;justify-content:center}}.dashboard-nav-foot{{display:none}}.dashboard-main{{padding:20px 14px 30px}}.dashboard-head{{align-items:flex-start;flex-direction:column;gap:10px}}.dashboard-grid{{grid-template-columns:1fr}}.dashboard-grid>*:last-child{{grid-column:auto}}}}@media(max-width:520px){{.dashboard-kpis{{grid-template-columns:1fr}}.dashboard-nav nav{{grid-template-columns:repeat(2,minmax(0,1fr))}}.dashboard-head h1{{font-size:20px}}.report-body table{{min-width:520px}}}}
+</style></head><body><div class="dashboard-shell"><aside class="dashboard-nav"><div class="dashboard-brand"><b>G</b><span>GENMAP<small>DATA WORKBENCH</small></span></div><nav><a href="#overview">经营概览</a><a href="#metrics">核心指标</a><a href="#trends">趋势与结构</a><a href="#details">数据明细</a><a href="#risks">风险与行动</a></nav><div class="dashboard-nav-foot"><b>当前运行结果</b>所有数字、图表与结论仅来自本次接入素材；缺失字段会明确标注。</div></aside><main class="dashboard-main"><header class="dashboard-head"><div><h1>{safe_title}</h1><p>电商经营数据分析 · 当前运行的可追溯结果</p></div><span class="run-pill"><i></i>当前数据快照</span></header><div class="report-context"><b>分析任务</b>{safe_task}</div><article id="overview" class="report-body">{safe_fragment}</article></main></div></body></html>"""
+
+
 def hermes_report_markdown(result: Dict[str, Any], profile_id: str = "", user_task: str = "") -> str:
     supplied = hermes_text(result.get("report_markdown"), 18000)
     if supplied:
@@ -2940,7 +3104,7 @@ def write_hermes_html_report(run_dir: str, task_id: str, result: Dict[str, Any],
     if direct_html:
         result["report_html"] = direct_html
         result["report_source"] = "hermes_html"
-        report = hermes_direct_report_html(title, direct_html)
+        report = hermes_data_dashboard_report_html(title, direct_html, user_task) if profile_id == "dataops" else hermes_direct_report_html(title, direct_html)
     else:
         markdown = hermes_report_markdown(result, profile_id, user_task)
         result["report_markdown"] = markdown
@@ -2973,9 +3137,15 @@ class HermesSessionOpenRequest(BaseModel):
 
 def canvas_llm_system_prompt(payload: CanvasLLMRequest) -> str:
     user_prompt = str(getattr(payload, "system_prompt", "") or "").strip()
-    if str(getattr(payload, "analysis_profile", "") or "").strip() == "seedance_video_breakdown":
+    profile = str(getattr(payload, "analysis_profile", "") or "").strip()
+    if profile in {"seedance_video_breakdown", "seedance_video_script_analysis", "seedance_video_script_rewrite"}:
         suffix = f"\n\n用户额外关注点：\n{user_prompt}" if user_prompt else ""
-        return SEEDANCE_VIDEO_BREAKDOWN_SYSTEM_PROMPT + suffix
+        base = {
+            "seedance_video_breakdown": SEEDANCE_VIDEO_BREAKDOWN_JSON_SYSTEM_PROMPT,
+            "seedance_video_script_analysis": SEEDANCE_VIDEO_SCRIPT_ANALYSIS_JSON_SYSTEM_PROMPT,
+            "seedance_video_script_rewrite": SEEDANCE_VIDEO_SCRIPT_REWRITE_V2_JSON_SYSTEM_PROMPT,
+        }[profile]
+        return base + suffix
     return user_prompt
 
 class ConversationCreateRequest(BaseModel):
@@ -2986,6 +3156,7 @@ class CanvasCreateRequest(BaseModel):
     icon: str = "🧩"
     kind: str = "classic"
     workflow: str = ""
+    profile: str = ""
     project: Optional[str] = None
     board_x: Optional[float] = None
     board_y: Optional[float] = None
@@ -3103,6 +3274,11 @@ class AssetLibraryCategoryRequest(BaseModel):
 class AssetLibraryCategoryOrderRequest(BaseModel):
     library_id: str = ""
     category_ids: List[str] = []
+
+class AssetLibraryItemOrderRequest(BaseModel):
+    library_id: str = ""
+    category_id: str = ""
+    item_ids: List[str] = []
 
 class AssetLibraryRequest(BaseModel):
     name: str = "资产库"
@@ -3518,13 +3694,68 @@ def canvas_path(canvas_id):
 
 def save_canvas(canvas):
     canvas["updated_at"] = now_ms()
+    target = canvas_path(canvas["id"])
+    temp_path = f"{target}.{uuid.uuid4().hex}.tmp"
     with CANVAS_LOCK:
-        with open(canvas_path(canvas["id"]), 'w', encoding='utf-8') as f:
-            json.dump(canvas, f, ensure_ascii=False, indent=2)
+        try:
+            with open(temp_path, 'w', encoding='utf-8') as f:
+                json.dump(canvas, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            # Do not expose a partially written JSON canvas if the process is
+            # restarted while an auto-save is running.
+            os.replace(temp_path, target)
+        finally:
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
 
 def normalize_canvas_kind(kind="classic"):
     return "smart" if str(kind or "").strip().lower() == "smart" else "classic"
 
+
+# Classic canvases share one full-function editor. The workflow value is a
+# profile hint for the default node catalogue, not a persistence format split.
+FULL_CANVAS_WORKFLOW = "full-canvas-v1"
+SMART_MEDIA_WORKFLOW = "smart-media-v1"
+DATA_ANALYSIS_WORKFLOW = "data-analysis-v1"
+VIDEO_REPLICATION_WORKFLOW = "video-replication-v1"
+FULL_FUNCTION_WORKFLOWS = {
+    "product-opportunity-v1",  # legacy product-opportunity canvases
+    FULL_CANVAS_WORKFLOW,
+    DATA_ANALYSIS_WORKFLOW,
+    VIDEO_REPLICATION_WORKFLOW,
+}
+CANVAS_PROFILE_BY_WORKFLOW = {
+    SMART_MEDIA_WORKFLOW: "smart",
+    DATA_ANALYSIS_WORKFLOW: "data",
+    VIDEO_REPLICATION_WORKFLOW: "video-replication",
+    "product-opportunity-v1": "full",
+    FULL_CANVAS_WORKFLOW: "full",
+}
+
+
+def normalize_canvas_profile(value, kind="classic", workflow=""):
+    if normalize_canvas_kind(kind) == "smart":
+        return "smart"
+    candidate = str(value or "").strip().lower()
+    if candidate in {"full", "data", "video-replication"}:
+        return candidate
+    return CANVAS_PROFILE_BY_WORKFLOW.get(str(workflow or "").strip(), "full")
+
+
+def is_full_function_canvas_workflow(workflow="", kind="classic"):
+    """Return whether a canvas uses the unified classic editor and node set.
+
+    Empty-workflow classic canvases are included for backward compatibility so
+    ordinary saved canvases gain the unified capabilities without a rewrite.
+    """
+    if normalize_canvas_kind(kind) == "smart":
+        return False
+    value = str(workflow or "").strip()
+    return not value or value in FULL_FUNCTION_WORKFLOWS
 # ===== 项目（按项目分类管理画布）=====
 PROJECTS_PATH = os.path.join(DATA_DIR, "projects.json")
 DEFAULT_PROJECT_ID = "default"
@@ -3637,7 +3868,7 @@ def recover_stale_opportunity_processor_runs(canvas, now=None):
     if not isinstance(canvas, dict):
         return False
     settings = canvas.get("settings") or {}
-    if str(settings.get("workflow") or "") != "product-opportunity-v1":
+    if not is_full_function_canvas_workflow(settings.get("workflow"), canvas.get("kind")):
         return False
     current = now or datetime.datetime.now(datetime.timezone.utc)
     if current.tzinfo is None:
@@ -3691,6 +3922,7 @@ def canvas_record(data):
         "title": data.get("title", "未命名画布"),
         "icon": data.get("icon", "🧩"),
         "kind": normalize_canvas_kind(data.get("kind")),
+        "profile": normalize_canvas_profile((data.get("settings") or {}).get("canvas_profile"), data.get("kind"), (data.get("settings") or {}).get("workflow")),
         "workflow": str((data.get("settings") or {}).get("workflow") or ""),
         "owner": str(data.get("owner") or "")[:40],
         "color": normalize_canvas_color(data.get("color")),
@@ -7055,6 +7287,24 @@ def default_asset_library():
         "updated_at": now_ms(),
     }
 
+
+DATA_ASSET_LIBRARY_ID = "data"
+DATA_ASSET_LIBRARY_CATEGORIES = (
+    {"id": "data-spreadsheets", "name": "\u8868\u683c\u6570\u636e", "type": "data", "items": []},
+    {"id": "data-documents", "name": "\u6587\u6863\u8d44\u6599", "type": "data", "items": []},
+    {"id": "data-evidence", "name": "\u56fe\u7247\u4f50\u8bc1", "type": "data", "items": []},
+)
+
+
+def data_asset_library_record():
+    """Return the dedicated data library without sharing mutable category records."""
+    return {
+        "id": DATA_ASSET_LIBRARY_ID,
+        "name": "\u6570\u636e\u8d44\u4ea7\u5e93",
+        "type": "data",
+        "categories": [dict(category, items=[]) for category in DATA_ASSET_LIBRARY_CATEGORIES],
+    }
+
 def normalize_asset_library(lib):
     if not isinstance(lib, dict):
         lib = default_asset_library()
@@ -7067,6 +7317,8 @@ def normalize_asset_library(lib):
             "type": "asset",
             "categories": legacy_categories or default_asset_library()["categories"],
         }]
+    if not any(str(item.get("id") or "") == DATA_ASSET_LIBRARY_ID for item in libraries if isinstance(item, dict)):
+        libraries.append(data_asset_library_record())
     for library in libraries:
         library["id"] = re.sub(r"[^A-Za-z0-9_-]+", "_", str(library.get("id") or f"lib_{uuid.uuid4().hex[:8]}"))[:40]
         library["name"] = sanitize_asset_name(library.get("name") or "资产库", "资产库")
@@ -7144,13 +7396,27 @@ def sort_asset_library_items(lib):
                     return int(float(item.get("created_at") or 0))
                 except (TypeError, ValueError):
                     return 0
-            items.sort(key=created_at_key, reverse=True)
+            def item_order_key(item):
+                if not isinstance(item, dict):
+                    return (2, 0, 0)
+                try:
+                    sort_index = int(item.get("sort_index")) if item.get("sort_index") is not None else None
+                except (TypeError, ValueError):
+                    sort_index = None
+                if sort_index is not None:
+                    return (0, sort_index, 0)
+                return (1, 0, -created_at_key(item))
+            items.sort(key=item_order_key)
 
 def asset_library_media_kind(path: str, content_type: str = "") -> str:
     ext = os.path.splitext(path or "")[1].lower()
     ct = (content_type or "").lower()
     if ext in {".json", ".zip"}:
         return "workflow"
+    if ext in {".xlsx", ".xls", ".xlsm", ".csv", ".tsv"} or "spreadsheet" in ct or "csv" in ct:
+        return "spreadsheet"
+    if ext in {".pdf", ".doc", ".docx", ".md", ".markdown", ".txt", ".rtf", ".yaml", ".yml"}:
+        return "document"
     if ext in {".mp4", ".webm", ".mov", ".m4v", ".avi", ".mkv"} or ct.startswith("video/"):
         return "video"
     if ext in {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"} or ct.startswith("audio/"):
@@ -7164,8 +7430,10 @@ def asset_library_safe_extension(path: str, kind: str) -> str:
         "video": {".mp4", ".webm", ".mov", ".m4v", ".avi", ".mkv"},
         "audio": {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"},
         "workflow": {".json", ".zip"},
+        "spreadsheet": {".xlsx", ".xls", ".xlsm", ".csv", ".tsv"},
+        "document": {".pdf", ".doc", ".docx", ".md", ".markdown", ".txt", ".rtf", ".yaml", ".yml"},
     }
-    fallback = {"image": ".png", "video": ".mp4", "audio": ".mp3", "workflow": ".zip"}
+    fallback = {"image": ".png", "video": ".mp4", "audio": ".mp3", "workflow": ".zip", "spreadsheet": ".xlsx", "document": ".pdf"}
     return ext if ext in allowed.get(kind, allowed["image"]) else fallback.get(kind, ".png")
 
 def unique_asset_category_dir(library, base_name: str) -> str:
@@ -8657,6 +8925,335 @@ async def video_reference_to_frame_data_urls(value, max_frames=6, max_size=768):
         if cleanup_path and os.path.exists(cleanup_path):
             try: os.remove(cleanup_path)
             except OSError: pass
+
+
+def _video_duration_seconds(path: str) -> float:
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise HTTPException(status_code=503, detail="ffprobe \u4e0d\u53ef\u7528\uff0c\u65e0\u6cd5\u8bfb\u53d6\u89c6\u9891\u65f6\u957f\u3002")
+    try:
+        proc = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        duration = float((proc.stdout or "").strip() or 0)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"\u65e0\u6cd5\u8bfb\u53d6\u89c6\u9891\u65f6\u957f\uff1a{exc}") from exc
+    if proc.returncode != 0 or not math.isfinite(duration) or duration <= 0:
+        raise HTTPException(status_code=422, detail="\u89c6\u9891\u65f6\u957f\u65e0\u6548\uff0c\u8bf7\u68c0\u67e5\u4e0a\u4f20\u7684\u6587\u4ef6\u3002")
+    return duration
+
+
+def _video_scene_cut_times(path: str, threshold: float, duration: float) -> List[float]:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail="ffmpeg \u4e0d\u53ef\u7528\uff0c\u65e0\u6cd5\u8bc6\u522b\u5207\u955c\u3002")
+    threshold = max(0.05, min(0.95, float(threshold or 0.40)))
+    cmd = [
+        ffmpeg, "-hide_banner", "-loglevel", "info", "-i", path,
+        "-vf", f"select='gt(scene,{threshold:.3f})',showinfo",
+        "-an", "-f", "null", "-",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code=504, detail="\u89c6\u9891\u5207\u955c\u8bc6\u522b\u8d85\u65f6\uff0c\u8bf7\u5c1d\u8bd5\u66f4\u77ed\u7684\u89c6\u9891\u6216\u7a0d\u540e\u91cd\u8bd5\u3002") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or "").strip().replace("\n", " ")[:260]
+        raise HTTPException(status_code=422, detail=f"\u89c6\u9891\u5207\u955c\u8bc6\u522b\u5931\u8d25\uff1a{detail or 'ffmpeg error'}")
+    points = []
+    seen = set()
+    for match in re.finditer(r"pts_time:([0-9]+(?:\.[0-9]+)?)", proc.stderr or ""):
+        value = float(match.group(1))
+        if value <= 0.12 or value >= duration - 0.12:
+            continue
+        rounded = round(value, 3)
+        if rounded not in seen:
+            seen.add(rounded)
+            points.append(rounded)
+    return sorted(points)
+
+
+def _compact_video_segments(boundaries: List[float], max_shots: int) -> List[Tuple[float, float]]:
+    segments = [(boundaries[index], boundaries[index + 1]) for index in range(len(boundaries) - 1) if boundaries[index + 1] - boundaries[index] >= 0.08]
+    limit = max(1, min(96, int(max_shots or 24)))
+    if len(segments) <= limit:
+        return segments
+    starts = []
+    for index in range(limit):
+        start_index = int(index * len(segments) / limit)
+        if not starts or starts[-1] != start_index:
+            starts.append(start_index)
+    compacted = []
+    for index, start_index in enumerate(starts):
+        end_index = starts[index + 1] if index + 1 < len(starts) else len(segments)
+        compacted.append((segments[start_index][0], segments[end_index - 1][1]))
+    return compacted
+
+
+def _extract_video_frame(path: str, seconds: float, destination: str) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail="ffmpeg \u4e0d\u53ef\u7528\uff0c\u65e0\u6cd5\u5bfc\u51fa\u9996\u5c3e\u5e27\u3002")
+    requested = max(0.0, float(seconds))
+    # Some HEVC/variable-frame-rate files report a duration slightly after their
+    # final decodable frame. FFmpeg may then exit successfully without writing a
+    # frame when seeking at the exact tail. Retry a few nearby earlier timestamps.
+    attempts = []
+    for value in (requested, max(0.0, requested - 0.12), max(0.0, requested - 0.40)):
+        rounded = round(value, 3)
+        if rounded not in attempts:
+            attempts.append(rounded)
+    errors = []
+    for seek_seconds in attempts:
+        try:
+            if os.path.isfile(destination):
+                os.remove(destination)
+            cmd = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", f"{seek_seconds:.3f}", "-i", path,
+                "-frames:v", "1", destination,
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(status_code=504, detail="\u5bfc\u51fa\u955c\u5934\u5e27\u8d85\u65f6\u3002") from exc
+        if proc.returncode == 0 and os.path.isfile(destination) and os.path.getsize(destination) > 0:
+            return
+        detail = (proc.stderr or "").strip().replace("\n", " ")[:260]
+        if detail:
+            errors.append(detail)
+    raise HTTPException(status_code=422, detail=f"\u5bfc\u51fa\u955c\u5934\u5e27\u5931\u8d25\uff1a{errors[-1] if errors else 'ffmpeg did not produce a frame'}")
+
+
+def _split_video_segments_by_duration(segments: List[Tuple[float, float]], max_segment_seconds: float) -> List[Tuple[float, float]]:
+    maximum = max(2.0, min(30.0, float(max_segment_seconds or 8.0)))
+    split: List[Tuple[float, float]] = []
+    for start, end in segments:
+        start_value = max(0.0, float(start))
+        end_value = max(start_value, float(end))
+        duration = end_value - start_value
+        if duration <= maximum + 0.05:
+            split.append((start_value, end_value))
+            continue
+        count = max(1, int(math.ceil(duration / maximum)))
+        step = duration / count
+        for index in range(count):
+            part_start = start_value + index * step
+            part_end = end_value if index == count - 1 else start_value + (index + 1) * step
+            split.append((part_start, part_end))
+    return split
+def _video_segment_strategy(value: Any) -> str:
+    return "generation-subsegments" if str(value or "").strip().lower() == "generation-subsegments" else "shot-first"
+
+
+def _video_scene_segments(duration: float, scene_points: List[float], minimum_shot_seconds: float = 0.8) -> List[Tuple[float, float]]:
+    """Build editorial shots from hard-cut candidates without duration-driven splitting."""
+    total = max(0.0, float(duration or 0.0))
+    if total <= 0:
+        return []
+    minimum = max(0.2, min(3.0, float(minimum_shot_seconds or 0.8)))
+    boundaries = [0.0]
+    for point in sorted(float(item) for item in (scene_points or [])):
+        candidate = max(0.0, min(total, point))
+        if candidate - boundaries[-1] >= minimum:
+            boundaries.append(candidate)
+    if total - boundaries[-1] >= 0.08:
+        boundaries.append(total)
+    return [
+        (boundaries[index], boundaries[index + 1])
+        for index in range(len(boundaries) - 1)
+        if boundaries[index + 1] - boundaries[index] >= 0.08
+    ] or [(0.0, total)]
+
+
+
+def extract_canvas_video_shots(video_path: str, output_dir: str, max_shots: int = 24, scene_threshold: float = 0.40, source_index: int = 1, max_segment_seconds: float = 8.0, segment_strategy: str = "shot-first") -> Dict[str, Any]:
+    """Extract editorial shots first; optionally derive generation children from each shot."""
+    duration = _video_duration_seconds(video_path)
+    scene_points = _video_scene_cut_times(video_path, scene_threshold, duration)
+    scene_segments = _video_scene_segments(duration, scene_points)
+    limit = max(1, min(96, int(max_shots or 24)))
+    if len(scene_segments) > limit:
+        raise HTTPException(
+            status_code=422,
+            detail=f"\u68c0\u6d4b\u5230 {len(scene_segments)} \u4e2a\u955c\u5934\uff0c\u8d85\u8fc7\u5f53\u524d\u4e0a\u9650 {limit}\u3002\u53ef\u5c06\u300c\u6bcf\u89c6\u9891\u955c\u5934\u4e0a\u9650\u300d\u63d0\u9ad8\u81f3\u6700\u591a 96\uff1b\u7cfb\u7edf\u4f1a\u5206\u6279\u5206\u6790\uff0c\u4e0d\u4f1a\u4e3a\u6ee1\u8db3\u4e0a\u9650\u800c\u5408\u5e76\u8fde\u7eed\u955c\u5934\u3002",
+        )
+    strategy = _video_segment_strategy(segment_strategy)
+    os.makedirs(output_dir, exist_ok=True)
+    source_key = f"V{max(1, int(source_index)):02d}"
+
+    def export_frame_pair(segment_id: str, start_seconds: float, end_seconds: float) -> Tuple[str, str]:
+        first_name = f"{segment_id.lower()}_first.png"
+        last_name = f"{segment_id.lower()}_last.png"
+        first_path = os.path.join(output_dir, first_name)
+        last_path = os.path.join(output_dir, last_name)
+        first_at = max(0.0, min(start_seconds + 0.02, max(0.0, duration - 0.02)))
+        last_at = max(first_at, min(max(start_seconds + 0.04, end_seconds - 0.04), max(0.0, duration - 0.02)))
+        _extract_video_frame(video_path, first_at, first_path)
+        _extract_video_frame(video_path, last_at, last_path)
+        return (
+            output_url_for(os.path.relpath(first_path, OUTPUT_OUTPUT_DIR)),
+            output_url_for(os.path.relpath(last_path, OUTPUT_OUTPUT_DIR)),
+        )
+
+    source_shots = []
+    for index, (start_seconds, end_seconds) in enumerate(scene_segments, start=1):
+        shot_id = f"{source_key}-S{index:02d}"
+        first_frame_url, last_frame_url = export_frame_pair(shot_id, start_seconds, end_seconds)
+        source_shots.append({
+            "shot_id": shot_id,
+            "source_index": source_index,
+            "start_seconds": round(start_seconds, 3),
+            "end_seconds": round(end_seconds, 3),
+            "first_frame_url": first_frame_url,
+            "last_frame_url": last_frame_url,
+            "segment_kind": "source_shot",
+            "boundary_source": "scene_change",
+            "parent_shot_id": "",
+        })
+
+    generation_segments = []
+    if strategy == "generation-subsegments":
+        for source_shot in source_shots:
+            parts = _split_video_segments_by_duration(
+                [(source_shot["start_seconds"], source_shot["end_seconds"])],
+                max_segment_seconds,
+            )
+            for part_index, (start_seconds, end_seconds) in enumerate(parts, start=1):
+                segment_id = f"{source_shot['shot_id']}-G{part_index:02d}"
+                same_as_parent = (
+                    abs(start_seconds - source_shot["start_seconds"]) < 0.01
+                    and abs(end_seconds - source_shot["end_seconds"]) < 0.01
+                )
+                if same_as_parent:
+                    first_frame_url = source_shot["first_frame_url"]
+                    last_frame_url = source_shot["last_frame_url"]
+                else:
+                    first_frame_url, last_frame_url = export_frame_pair(segment_id, start_seconds, end_seconds)
+                generation_segments.append({
+                    "shot_id": segment_id,
+                    "source_index": source_index,
+                    "start_seconds": round(start_seconds, 3),
+                    "end_seconds": round(end_seconds, 3),
+                    "first_frame_url": first_frame_url,
+                    "last_frame_url": last_frame_url,
+                    "segment_kind": "generation_subsegment",
+                    "boundary_source": "duration_budget",
+                    "parent_shot_id": source_shot["shot_id"],
+                })
+
+    active_segments = generation_segments if strategy == "generation-subsegments" else source_shots
+    return {
+        "duration_seconds": round(duration, 3),
+        "detected_cut_count": len(scene_points),
+        "returned_shot_count": len(active_segments),
+        "source_shot_count": len(source_shots),
+        "generation_segment_count": len(generation_segments),
+        "truncated": False,
+        "scene_segment_count": len(scene_segments),
+        "duration_split_count": len(generation_segments) if strategy == "generation-subsegments" else 0,
+        "max_segment_seconds": round(max(2.0, min(30.0, float(max_segment_seconds or 8.0))), 2),
+        "segment_strategy": strategy,
+        "shots": active_segments,
+        "source_shots": source_shots,
+        "generation_segments": generation_segments,
+    }
+
+
+@app.post("/api/canvas-video-shots")
+async def canvas_video_shots(payload: CanvasVideoShotRequest):
+    videos = []
+    seen = set()
+    for value in payload.videos or []:
+        text = str(value or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            videos.append(text)
+    if not videos:
+        raise HTTPException(status_code=400, detail="\u8bf7\u5148\u4e0a\u4f20\u6216\u8fde\u63a5\u4e00\u4e2a\u672c\u5730\u89c6\u9891\u7d20\u6750\u3002")
+    run_id = f"video_shots_{uuid.uuid4().hex}"
+    run_dir = os.path.join(OUTPUT_OUTPUT_DIR, "video_shots", run_id)
+    results = []
+    all_shots = []
+    all_source_shots = []
+    all_generation_segments = []
+    for index, value in enumerate(videos, start=1):
+        path = output_file_from_url(value)
+        if not path or not os.path.isfile(path):
+            raise HTTPException(status_code=422, detail="\u89c6\u9891\u62c6\u89e3\u53ea\u652f\u6301\u753b\u5e03\u5df2\u4e0a\u4f20\u7684\u672c\u5730\u89c6\u9891\u7d20\u6750\uff0c\u8bf7\u5148\u5c06\u89c6\u9891\u4e0a\u4f20\u81f3\u753b\u5e03\u3002")
+        source_dir = os.path.join(run_dir, f"video_{index:02d}")
+        result = await asyncio.to_thread(
+            extract_canvas_video_shots,
+            path,
+            source_dir,
+            payload.max_shots,
+            payload.scene_threshold,
+            index,
+            payload.max_segment_seconds,
+            payload.segment_strategy,
+        )
+        result["source_url"] = value
+        result["source_name"] = os.path.basename(path)
+        results.append(result)
+        all_shots.extend(result["shots"])
+        all_source_shots.extend(result.get("source_shots") or result["shots"])
+        all_generation_segments.extend(result.get("generation_segments") or [])
+    return {
+        "run_id": run_id,
+        "shots": all_shots,
+        "source_shots": all_source_shots,
+        "generation_segments": all_generation_segments,
+        "videos": results,
+        "diagnostics": {
+            "max_shots_per_video": payload.max_shots,
+            "scene_threshold": payload.scene_threshold,
+            "max_segment_seconds": payload.max_segment_seconds,
+            "segment_strategy": _video_segment_strategy(payload.segment_strategy),
+            "total_shots": len(all_shots),
+            "truncated_video_count": sum(1 for item in results if item.get("truncated")),
+        },
+    }
+
+
+def canvas_json_object(value: Any) -> Dict[str, Any]:
+    text = str(value or "").strip()
+    if not text:
+        return {}
+    candidates = [text]
+    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.IGNORECASE)
+    if fenced:
+        candidates.insert(0, fenced.group(1).strip())
+    for candidate in candidates:
+        start = candidate.find("{")
+        end = candidate.rfind("}")
+        if start < 0 or end <= start:
+            continue
+        try:
+            parsed = json.loads(candidate[start:end + 1])
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            continue
+    return {}
+
+
+# Some OpenAI-compatible Responses routes enforce the JSON-mode keyword check
+# against *user* input only and ignore the system instruction or multimodal
+# text parts.  Keep this as a standalone user message so the check succeeds
+# consistently for video-analysis batches as well as ordinary JSON nodes.
+CANVAS_LLM_JSON_OUTPUT_INSTRUCTION = (
+    "Return exactly one valid json object. Output json only; do not use Markdown or code fences."
+)
+
+
+def canvas_llm_json_mode_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [
+        *messages,
+        {"role": "user", "content": CANVAS_LLM_JSON_OUTPUT_INSTRUCTION},
+    ]
+
 
 def compress_data_url_image(value, max_size=1536, jpeg_quality=88):
     if not isinstance(value, str) or not value.startswith("data:image/") or ";base64," not in value:
@@ -11936,7 +12533,7 @@ async def upload_ai_reference(files: List[UploadFile] = File(...)):
     image_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
     video_exts = {".mp4", ".webm", ".mov", ".m4v", ".flv"}
     audio_exts = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"}
-    doc_exts = {".pdf", ".txt", ".md", ".markdown", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".json", ".zip", ".yaml", ".yml", ".log"}
+    doc_exts = {".pdf", ".txt", ".md", ".markdown", ".doc", ".docx", ".rtf", ".xls", ".xlsx", ".xlsm", ".csv", ".tsv", ".json", ".zip", ".yaml", ".yml", ".log"}
     max_upload_bytes = 50 * 1024 * 1024
     for file in files:
         content = await file.read()
@@ -15393,9 +15990,19 @@ async def canvas_llm(payload: CanvasLLMRequest):
             f"{payload.message}\n\n以下是本次连接素材卡的本机解析内容，请仅依据这些内容分析：\n\n"
             + "\n\n---\n\n".join(attachment_blocks)
         )
+    if payload.analysis_profile == "seedance_video_script_rewrite" and payload.script_analysis:
+        source_analysis = json.dumps(payload.script_analysis, ensure_ascii=False, separators=(",", ":"))
+        payload.message = (
+            f"{payload.message}\n\n"
+            "The following source-video analysis is reference material for narrative structure and shot function only. "
+            "Do not copy its brand, identity, text, or packaging:\n"
+            f"{source_analysis}"
+        )
     system_prompt = canvas_llm_system_prompt(payload)
     payload.system_prompt = system_prompt
     _provider = get_api_provider(payload.provider)
+    if payload.analysis_profile in {"seedance_video_breakdown", "seedance_video_script_analysis"} and payload.video_shots and (is_codex_provider(_provider) or is_gemini_cli_provider(_provider)):
+        raise HTTPException(status_code=400, detail="\u8bf7\u4e3a Seedance 2.0 \u89c6\u9891\u62c6\u89e3\u9009\u62e9\u652f\u6301\u56fe\u50cf\u8f93\u5165\u7684 API \u6a21\u578b\uff0c\u5f53\u524d CLI \u8def\u7531\u4e0d\u652f\u6301\u6279\u91cf\u9996\u5c3e\u5e27\u5206\u955c\u3002")
     if is_codex_provider(_provider):
         model = selected_model(payload.model, (_provider.get("chat_models") or CODEX_DEFAULT_CHAT_MODELS)[0])
         payload.model = model
@@ -15431,7 +16038,7 @@ async def canvas_llm(payload: CanvasLLMRequest):
             continue
         frame_urls = await video_reference_to_frame_data_urls(
             video,
-            max_frames=12 if payload.analysis_profile == "seedance_video_breakdown" else 6,
+            max_frames=12 if payload.analysis_profile in {"seedance_video_breakdown", "seedance_video_script_analysis"} else 6,
             max_size=768,
         )
         if frame_urls:
@@ -15463,7 +16070,8 @@ async def canvas_llm(payload: CanvasLLMRequest):
         return content_parts, ok_images
 
     async def post_chat(client: httpx.AsyncClient, messages: List[Dict[str, Any]], *, json_mode: bool = False):
-        request_body = {"model": model, "messages": messages, "stream": False}
+        request_messages = canvas_llm_json_mode_messages(messages) if json_mode else messages
+        request_body = {"model": model, "messages": request_messages, "stream": False}
         if _is_apimart:
             request_body["stream"] = False  # APIMart 默认流式，强制关闭
         json_protocol = "openai" if payload.provider == "modelscope" else effective_protocol(_llm_provider, model)
@@ -15510,7 +16118,184 @@ async def canvas_llm(payload: CanvasLLMRequest):
     raw = None
     try:
         async with httpx.AsyncClient(timeout=CANVAS_LLM_REQUEST_TIMEOUT, **api_provider_httpx_options(_llm_provider)) as client:
-            if long_image_batches:
+            if payload.analysis_profile in {"seedance_video_breakdown", "seedance_video_script_analysis"} and payload.video_shots:
+                prepared_shots = []
+                for item in payload.video_shots:
+                    if not isinstance(item, dict):
+                        continue
+                    shot_id = str(item.get("shot_id") or "").strip()[:80]
+                    first_frame_url = str(item.get("first_frame_url") or "").strip()
+                    last_frame_url = str(item.get("last_frame_url") or "").strip()
+                    if shot_id and first_frame_url and last_frame_url:
+                        prepared_shots.append({
+                            "shot_id": shot_id,
+                            "start_seconds": item.get("start_seconds"),
+                            "end_seconds": item.get("end_seconds"),
+                            "first_frame_url": first_frame_url,
+                            "last_frame_url": last_frame_url,
+                        })
+                if not prepared_shots:
+                    raise HTTPException(status_code=422, detail="\u89c6\u9891\u62c6\u89e3\u7f3a\u5c11\u6709\u6548\u7684\u9996\u5c3e\u5e27\u955c\u5934\u6570\u636e\u3002")
+                allow_identity_references = payload.analysis_profile == "seedance_video_breakdown"
+                product_images = []
+                product_seen = set()
+                for value in (payload.product_images or []) if allow_identity_references else []:
+                    image_value = str(value or "").strip()
+                    if not image_value or image_value in product_seen or not is_image_reference_value(image_value):
+                        continue
+                    product_seen.add(image_value)
+                    product_images.append(image_value)
+                    if len(product_images) >= 1:
+                        break
+                character_images = []
+                character_seen = set()
+                for value in (payload.character_images or []) if allow_identity_references else []:
+                    image_value = str(value or "").strip()
+                    if not image_value or image_value in character_seen or not is_image_reference_value(image_value):
+                        continue
+                    character_seen.add(image_value)
+                    character_images.append(image_value)
+                    if len(character_images) >= 1:
+                        break
+                identity_image_count = len(product_images) + len(character_images)
+                shots_per_batch = max(1, (CANVAS_LLM_IMAGE_BATCH_SIZE - identity_image_count) // 2)
+                combined_shots = []
+                batch_summaries = []
+                batch_boundaries = []
+                batch_source_scripts = []
+                combined_scenes = []
+                manual_review = []
+                for batch_index in range(0, len(prepared_shots), shots_per_batch):
+                    shot_batch = prepared_shots[batch_index:batch_index + shots_per_batch]
+                    batch_images = []
+                    manifest_lines = []
+                    for shot in shot_batch:
+                        batch_images.extend([shot["first_frame_url"], shot["last_frame_url"]])
+                        start_value = shot.get("start_seconds")
+                        end_value = shot.get("end_seconds")
+                        manifest_lines.append(f"- {shot['shot_id']}: {start_value}s -> {end_value}s; \u56fe\u7247\u987a\u5e8f\u4e3a\u9996\u5e27\u3001\u5c3e\u5e27\u3002")
+                    identity_instruction = ""
+                    if product_images:
+                        batch_images.extend(product_images)
+                        identity_instruction += (
+                            "\n\n\u6700\u540e\u9760\u524d 1 \u5f20\u53c2\u8003\u56fe\u662f\u6211\u54c1\u4ea7\u54c1\u56fe\uff0c\u53ea\u7528\u4e8e\u4ea7\u54c1\u8eab\u4efd\u3001\u5305\u88c5\u3001\u5f62\u72b6\u4e0e\u54c1\u724c\u5c5e\u6027\u7684\u53c2\u8003\u3002"
+                            "\u539f\u89c6\u9891\u9996\u5c3e\u5e27\u53ea\u63a7\u5236\u955c\u5934\u6784\u56fe\u3001\u4eba\u7269\u52a8\u4f5c\u3001\u8fd0\u52a8\u548c\u5149\u7ebf\u3002"
+                            "\u82e5\u5f53\u524d\u955c\u5934\u53ef\u89c1\u4ea7\u54c1\uff0cseedance_prompt \u5fc5\u987b\u660e\u786e\u7528\u6211\u54c1\u4ea7\u54c1\u66ff\u6362\u539f\u89c6\u9891\u4e2d\u7684\u7ade\u54c1\u4ea7\u54c1\uff1b"
+                            "\u4e0d\u590d\u5236\u7ade\u54c1\u7684\u5305\u88c5\u3001logo\u3001\u6587\u5b57\u3001\u5356\u70b9\u6216\u54c1\u724c\u8d44\u4ea7\u3002"
+                        )
+                    if character_images:
+                        batch_images.extend(character_images)
+                        identity_instruction += (
+                            "\n\n\u6700\u540e\u9760\u540e 1 \u5f20\u53c2\u8003\u56fe\u662f\u4eba\u7269\u8eab\u4efd\u56fe\uff0c\u53ea\u7528\u4e8e\u4eba\u7269\u8138\u90e8\u7279\u5f81\u3001\u53d1\u578b\u3001\u4f53\u6001\u4e0e\u670d\u9970\u8eab\u4efd\u7684\u53c2\u8003\u3002"
+                            "\u82e5\u5f53\u524d\u955c\u5934\u53ef\u89c1\u4eba\u7269\uff0cseedance_prompt \u5fc5\u987b\u660e\u786e\u7528\u8be5\u4eba\u7269\u66ff\u6362\u539f\u89c6\u9891\u4e2d\u7684\u4eba\u7269\uff0c\u4f46\u4fdd\u7559\u539f\u955c\u5934\u7684\u59ff\u6001\u3001\u52a8\u4f5c\u3001\u673a\u4f4d\u4e0e\u573a\u666f\u3002"
+                            "\u4e0d\u8f6c\u79fb\u539f\u4eba\u7269\u7684\u53ef\u8bc6\u522b\u8eab\u4efd\u3002"
+                        )
+                    if identity_instruction:
+                        identity_instruction += "\u539f\u59cb\u9996\u5c3e\u5e27\u4ecd\u662f\u5206\u955c\u8bc1\u636e\uff0c\u4e0d\u53ef\u58f0\u79f0\u5df2\u88ab\u66ff\u6362\u3002"
+                    batch_instruction = (
+                        f"{payload.message}\n\n"
+                        f"\u5f53\u524d\u662f\u955c\u5934\u6279\u6b21 {batch_index // shots_per_batch + 1}/{math.ceil(len(prepared_shots) / shots_per_batch)}\u3002"
+                        "\u53ea\u5206\u6790\u4e0b\u5217 shot_id\uff0c\u6bcf\u4e2a\u5fc5\u987b\u8fd4\u56de\u4e00\u6761 JSON shots \u8bb0\u5f55\uff1a\n"
+                        + "\n".join(manifest_lines)
+                        + identity_instruction
+                    )
+                    content_parts, ok_images = multimodal_content(batch_instruction, batch_images)
+                    if ok_images != len(batch_images):
+                        raise HTTPException(status_code=422, detail="\u90e8\u5206\u955c\u5934\u9996\u5c3e\u5e27\u65e0\u6cd5\u8bfb\u53d6\uff0c\u8bf7\u91cd\u65b0\u8fd0\u884c\u89c6\u9891\u62c6\u89e3\u3002")
+                    batch_raw = await post_chat(
+                        client,
+                        [*upstream_messages, {"role": "user", "content": content_parts}],
+                        json_mode=True,
+                    )
+                    batch_text = text_from_chat_response(batch_raw, allow_tool_arguments=True).strip() if isinstance(batch_raw, dict) else ""
+                    parsed = canvas_json_object(batch_text)
+                    by_id = {
+                        str(item.get("shot_id") or "").strip(): item
+                        for item in (parsed.get("shots") or [])
+                        if isinstance(item, dict) and str(item.get("shot_id") or "").strip()
+                    }
+                    expected_ids = [shot["shot_id"] for shot in shot_batch]
+                    missing_ids = [shot_id for shot_id in expected_ids if shot_id not in by_id]
+                    if missing_ids:
+                        raise HTTPException(status_code=502, detail="\u89c6\u9891\u5206\u955c\u6a21\u578b\u672a\u6309\u7ea6\u5b9a\u8fd4\u56de\u6240\u6709\u955c\u5934\uff1a" + ", ".join(missing_ids))
+                    for shot in shot_batch:
+                        result = dict(by_id[shot["shot_id"]])
+                        result["shot_id"] = shot["shot_id"]
+                        combined_shots.append(result)
+                    if str(parsed.get("summary") or "").strip():
+                        batch_summaries.append(str(parsed.get("summary")).strip())
+                    if str(parsed.get("evidence_boundary") or "").strip():
+                        batch_boundaries.append(str(parsed.get("evidence_boundary")).strip())
+                    if str(parsed.get("source_script") or "").strip():
+                        batch_source_scripts.append(str(parsed.get("source_script")).strip())
+                    if isinstance(parsed.get("scenes"), list):
+                        combined_scenes.extend(item for item in parsed.get("scenes") if isinstance(item, dict))
+                    if isinstance(parsed.get("manual_review"), list):
+                        manual_review.extend(str(item).strip() for item in parsed.get("manual_review") if str(item).strip())
+                combined = {
+                    "summary": "\n".join(dict.fromkeys(batch_summaries)),
+                    "evidence_boundary": "\n".join(dict.fromkeys(batch_boundaries)),
+                    "source_script": "\n".join(dict.fromkeys(batch_source_scripts)),
+                    "scenes": list({str(item.get("scene_id") or index): item for index, item in enumerate(combined_scenes)}.values()),
+                    "shots": combined_shots,
+                    "manual_review": list(dict.fromkeys(manual_review)),
+                }
+                if payload.analysis_profile == "seedance_video_script_rewrite":
+                    shot_digest = []
+                    for shot in combined_shots:
+                        contract = shot.get("shot_contract") if isinstance(shot.get("shot_contract"), dict) else {}
+                        shot_digest.append({
+                            "shot_id": str(shot.get("shot_id") or "")[:80],
+                            "story_beat": str(shot.get("story_beat") or "")[:360],
+                            "observed_action": str(shot.get("observed_action") or "")[:360],
+                            "purpose": str(shot.get("purpose") or "")[:280],
+                            "product_placement": str(shot.get("product_placement") or "")[:280],
+                            "start_state": str(shot.get("start_state") or "")[:280],
+                            "end_state": str(shot.get("end_state") or "")[:280],
+                            "first_frame_instruction": str(shot.get("first_frame_instruction") or "")[:360],
+                            "shot_contract": {
+                                "shot_size": str(contract.get("shot_size") or "")[:100],
+                                "camera": str(contract.get("camera") or "")[:160],
+                                "composition": str(contract.get("composition") or "")[:180],
+                                "lighting": str(contract.get("lighting") or "")[:140],
+                                "colour": str(contract.get("colour") or "")[:100],
+                            },
+                            "continuity_lock": str(shot.get("continuity_lock") or "")[:280],
+                        })
+                    project_instruction = (
+                        f"{payload.message}\n\n"
+                        "以下是已经逐镜头核对过的原视频观察记录。请基于这些记录和我品参考资料，输出项目级我品脚本，不要输出 shots，不要复述竞品品牌、包装、文案、价格或人物身份。"
+                        "只返回一个合法 JSON 对象，且必须包含 own_product_script、product_placement_logic、character_profile、scene_profile、manual_review。"
+                        "character_profile 必须含 role、appearance、wardrobe、temperament、action_rules、turnaround_prompt；"
+                        "scene_profile 必须含 location、time_of_day、lighting、palette、set_rules、generation_prompt。"
+                        "人物三视图和场景生图提示词均应简洁、原创、可直接接入生图节点；不得声称它们已经生成。\n\n"
+                        "逐镜头观察记录：\n"
+                        + json.dumps(shot_digest, ensure_ascii=False, separators=(",", ":"))
+                    )
+                    project_images = [*product_images, *character_images]
+                    project_content, project_image_count = multimodal_content(project_instruction, project_images)
+                    if project_image_count != len(project_images):
+                        raise HTTPException(status_code=422, detail="我品或人物参考图无法读取，请重新选择后运行视频脚本分析。")
+                    project_raw = await post_chat(
+                        client,
+                        [*upstream_messages, {"role": "user", "content": project_content}],
+                        json_mode=True,
+                    )
+                    project_text = text_from_chat_response(project_raw, allow_tool_arguments=True).strip() if isinstance(project_raw, dict) else ""
+                    project = canvas_json_object(project_text)
+                    for field in ("own_product_script", "product_placement_logic", "character_profile", "scene_profile"):
+                        value = project.get(field)
+                        if isinstance(value, dict):
+                            combined[field] = value
+                        elif str(value or "").strip():
+                            combined[field] = str(value).strip()
+                    if isinstance(project.get("manual_review"), list):
+                        combined["manual_review"] = list(dict.fromkeys([
+                            *combined["manual_review"],
+                            *(str(item).strip() for item in project.get("manual_review") if str(item).strip()),
+                        ]))
+                raw = {"choices": [{"message": {"content": json.dumps(combined, ensure_ascii=False)}}]}
+            elif long_image_batches:
                 batch_count = len(long_image_batches)
                 batch_summaries = []
                 for batch_index, image_batch in enumerate(long_image_batches, start=1):
@@ -15901,16 +16686,28 @@ def persist_hermes_task(task_id: str) -> None:
         pass
 
 
-def hermes_context_manifest(context: Optional[Dict[str, Any]] = None, limit: int = 9000) -> str:
+def hermes_context_manifest(
+    context: Optional[Dict[str, Any]] = None,
+    limit: int = 9000,
+    profile_id: str = "",
+) -> str:
     cards = (context or {}).get("cards") if isinstance((context or {}).get("cards"), list) else []
     lines = []
+    is_data_profile = profile_id == "dataops"
     for index, card in enumerate(cards[:48], start=1):
         if not isinstance(card, dict):
             continue
         name = hermes_text(card.get("name") or card.get("title") or f"material_{index}", 180)
         kind = hermes_text(card.get("media_kind") or card.get("type") or "material", 48)
-        excerpt = hermes_text(card.get("text"), 420).replace("\n", " ").strip()
-        lines.append(f"{index}. [{kind}] {name}" + (f" | excerpt: {excerpt}" if excerpt else ""))
+        # A follow-up run needs the original report as evidence. Keep that report
+        # first and substantially less truncated than ordinary material excerpts.
+        extracted_text = card.get("extracted_text")
+        use_extracted_data = bool(extracted_text) and (is_data_profile or not card.get("text"))
+        excerpt_limit = 7600 if card.get("is_followup_report") else (4800 if is_data_profile else 420)
+        excerpt_source = extracted_text if use_extracted_data else card.get("text")
+        excerpt = hermes_text(excerpt_source, excerpt_limit).replace("\n", " ").strip()
+        evidence_label = "extracted data" if use_extracted_data else "excerpt"
+        lines.append(f"{index}. [{kind}] {name}" + (f" | {evidence_label}: {excerpt}" if excerpt else ""))
     manifest = "\n".join(lines) or "(No connected material cards.)"
     return manifest[:limit]
 
@@ -15918,12 +16715,22 @@ def hermes_context_manifest(context: Optional[Dict[str, Any]] = None, limit: int
 def hermes_agent_prompt(profile_id: str, user_task: str, context: Optional[Dict[str, Any]] = None, task_id: str = "") -> str:
     role = hermes_profile_catalog_entry(profile_id).get("label") or profile_id
     execution_id = f"genmap:{task_id}" if task_id else "genmap:pending"
-    manifest = hermes_context_manifest(context)
+    manifest = hermes_context_manifest(context, profile_id=profile_id)
     attached_image = hermes_text((context or {}).get("native_image_attachment"), 320)
     image_instruction = (
         f"A source image is attached natively to this turn ({attached_image}). Inspect its pixels directly before making visual claims. "
         if attached_image else
         "No source image was attached natively; treat visual facts as unavailable unless present in text. "
+    )
+    data_instruction = (
+        "You are the data analyst. Treat connected spreadsheets and documents as evidence, not as decoration. "
+        "Any manifest entry labelled 'extracted data' is the bounded extraction prepared from the connected file and is the primary evidence for this run. "
+        "Do not re-open, re-read, or inspect the same copied spreadsheet through terminal or file tools just to rediscover those values. "
+        "Only inspect a local copy when a required value is absent from the extracted data; otherwise state that data gap explicitly. "
+        "Start with scope, period, row count, usable fields, missing values and calculation definitions. "
+        "Build a dense operational dashboard fragment, not a long prose report. Use this order: a section id='metrics' class='dashboard-kpis' with only the decision-relevant KPI cards (each card must use class='metric-card' and contain a label, a value and its period/definition); a section id='trends' class='dashboard-grid' with trend, funnel or mix charts; a section id='details' class='dashboard-table' with two to five clearly labelled evidence tables; and a section id='risks' class='dashboard-actions' or 'dashboard-risks' with prioritised actions and risks. Use inline SVG/CSS bar, line or proportion charts only when their values are present in the current materials. "
+        "Every number, trend and chart label must be traceable to a current material; when a field is unavailable, show a data gap instead of estimating. "
+        if profile_id == "dataops" else ""
     )
     return (
         f"You are the Hermes role '{role}' inside a local GenMap canvas.\n"
@@ -15934,6 +16741,7 @@ def hermes_agent_prompt(profile_id: str, user_task: str, context: Optional[Dict[
         "This is a new canvas execution even when the conversation is resumed. Do not return, edit, summarize, or reuse a prior manual-chat report. "
         "Analyze only this task and the current context.json/materials in the working directory; treat missing facts as gaps. "
         + image_instruction
+        + data_instruction
         + "The HTML report must include a short 'Execution metadata' section naming this execution_id, the current task, and the current material count. "
         + "Do not modify files, call external services, generate images, or turn uncertain inference into fact. "
         + "Return only JSON in this schema: "
@@ -15953,6 +16761,14 @@ async def run_canvas_hermes_task(task_id: str, payload: HermesAgentTaskRequest) 
         profile_id = validate_hermes_profile(payload.profile)
         run_dir = os.path.join(HERMES_AGENT_RUN_DIR, task_id)
         os.makedirs(run_dir, exist_ok=True)
+        hermes_child_env = os.environ.copy()
+        hook_dir = os.path.join(BASE_DIR, "tools", "hermes_runtime")
+        if os.path.isfile(os.path.join(hook_dir, "sitecustomize.py")):
+            previous_pythonpath = str(hermes_child_env.get("PYTHONPATH") or "").strip()
+            hermes_child_env["PYTHONPATH"] = hook_dir if not previous_pythonpath else hook_dir + os.pathsep + previous_pythonpath
+            hermes_child_env["GENMAP_HERMES_LOG_HOME"] = os.path.join(run_dir, "hermes_logs")
+            hermes_child_env["GENMAP_HERMES_LOG_LOCK_DIR"] = os.path.join(run_dir, "hermes_log_locks")
+        hermes_child_env.setdefault("PYTHONUTF8", "1")
         context = await asyncio.to_thread(prepare_hermes_context, payload.context, run_dir)
         context["canvas_id"] = payload.canvas_id or context.get("canvas_id") or ""
         context["execution_id"] = f"genmap:{task_id}"
@@ -15972,26 +16788,28 @@ async def run_canvas_hermes_task(task_id: str, payload: HermesAgentTaskRequest) 
             command.extend(["--image", native_image_paths[0]])
         if previous_session_id:
             command.extend(["--resume", previous_session_id])
-        proc = await asyncio.create_subprocess_exec(
-            *command,
-            cwd=run_dir,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=HERMES_TASK_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.communicate()
-            raise RuntimeError("Hermes analysis timed out after 5 minutes.")
-        output = (stdout or b"").decode("utf-8", errors="replace").strip()
-        error_output = (stderr or b"").decode("utf-8", errors="replace").strip()
+            completed = await asyncio.to_thread(
+                subprocess.run,
+                command,
+                cwd=run_dir,
+                env=hermes_child_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=HERMES_TASK_TIMEOUT_SECONDS,
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except subprocess.TimeoutExpired:
+            timeout_minutes = max(1, round(HERMES_TASK_TIMEOUT_SECONDS / 60))
+            raise RuntimeError(f"Hermes analysis timed out after {timeout_minutes} minutes.")
+        output = (completed.stdout or b"").decode("utf-8", errors="replace").strip()
+        error_output = (completed.stderr or b"").decode("utf-8", errors="replace").strip()
         session_id = hermes_session_id_from_output(error_output, output) or previous_session_id
-        if proc.returncode != 0:
-            raise RuntimeError(hermes_cli_error_detail(output, error_output, proc.returncode))
+        if completed.returncode != 0:
+            raise RuntimeError(hermes_cli_error_detail(output, error_output, completed.returncode))
         if not output:
-            raise RuntimeError(hermes_cli_error_detail(output, error_output, proc.returncode))
+            raise RuntimeError(hermes_cli_error_detail(output, error_output, completed.returncode))
         cli_failure = hermes_cli_failure_message(output)
         if cli_failure:
             raise RuntimeError(cli_failure)
@@ -16289,9 +17107,12 @@ async def trashed_canvases():
 async def create_canvas(payload: CanvasCreateRequest):
     canvas = new_canvas(payload.title, payload.icon, payload.kind, payload.project, payload.board_x, payload.board_y)
     workflow = str(payload.workflow or "").strip()
-    if workflow:
+    profile = normalize_canvas_profile(payload.profile, payload.kind, workflow)
+    if workflow or str(payload.profile or "").strip():
         settings = dict(canvas.get("settings") or {})
-        settings["workflow"] = workflow
+        if workflow:
+            settings["workflow"] = workflow
+        settings["canvas_profile"] = profile
         if workflow == "saima-v1":
             settings.update({
                 "saimaManualMode": True,
@@ -16300,7 +17121,18 @@ async def create_canvas(payload: CanvasCreateRequest):
             })
         canvas["settings"] = settings
         save_canvas(canvas)
-    return {"canvas": canvas}
+    # Preserve the detailed create response (the editor and API clients use
+    # `settings` immediately), while also exposing the normalized fields used
+    # by the project-board card.  Previously the raw response had neither
+    # field, so a new data canvas was rendered as the full canvas until reload.
+    created = dict(canvas)
+    created["workflow"] = str((canvas.get("settings") or {}).get("workflow") or "")
+    created["profile"] = normalize_canvas_profile(
+        (canvas.get("settings") or {}).get("canvas_profile"),
+        canvas.get("kind"),
+        created["workflow"],
+    )
+    return {"canvas": created}
 
 @app.get("/api/canvases/{canvas_id}/meta")
 async def get_canvas_meta(canvas_id: str):
@@ -16920,9 +17752,10 @@ async def create_asset_library_category(payload: AssetLibraryCategoryRequest):
     library = find_asset_library(lib, payload.library_id)
     if not library:
         raise HTTPException(status_code=404, detail="资产库不存在")
-    cat_type = "workflow" if str(payload.type or "").lower() == "workflow" else "image"
+    requested_type = str(payload.type or "").lower()
+    cat_type = requested_type if requested_type in {"image", "workflow", "data"} else "image"
     category = {"id": f"cat_{uuid.uuid4().hex[:12]}", "name": sanitize_asset_name(payload.name, "新文件夹"), "type": cat_type, "items": []}
-    if cat_type == "image":
+    if cat_type in {"image", "data"}:
         # 图片分组在 library/ 下建一个真实文件夹，之后该分组的资产都存进这个文件夹，便于在磁盘上管理。
         category["dir"] = unique_asset_category_dir(library, payload.name)
         try:
@@ -16982,6 +17815,29 @@ async def reorder_asset_library_categories(payload: AssetLibraryCategoryOrderReq
     save_asset_library(lib)
     return {"library": lib}
 
+@app.post("/api/asset-library/items/reorder")
+async def reorder_asset_library_items(payload: AssetLibraryItemOrderRequest):
+    """Persist the complete display order of one asset category."""
+    lib = load_asset_library()
+    category = find_asset_category_in_library(lib, payload.category_id, payload.library_id)
+    if not category:
+        raise HTTPException(status_code=404, detail="Asset category does not exist")
+    item_ids = [str(item or "").strip() for item in (payload.item_ids or [])]
+    if not item_ids:
+        raise HTTPException(status_code=400, detail="Provide the complete item order")
+    if len(item_ids) != len(set(item_ids)):
+        raise HTTPException(status_code=400, detail="Item order contains duplicate ids")
+    items = list(category.get("items") or [])
+    items_by_id = {str(item.get("id") or ""): item for item in items if isinstance(item, dict)}
+    if set(item_ids) != set(items_by_id):
+        raise HTTPException(status_code=400, detail="Item order is incomplete or contains unknown ids")
+    ordered_items = [items_by_id[item_id] for item_id in item_ids]
+    for index, item in enumerate(ordered_items):
+        item["sort_index"] = index
+    category["items"] = ordered_items
+    save_asset_library(lib)
+    return {"library": lib, "category": category}
+
 @app.patch("/api/asset-library/categories/{category_id}")
 async def rename_asset_library_category(category_id: str, payload: AssetLibraryRenameRequest):
     lib = load_asset_library()
@@ -17021,7 +17877,7 @@ async def add_asset_library_item(payload: AssetLibraryAddRequest):
     cat = find_asset_category_in_library(lib, payload.category_id, payload.library_id)
     if not cat:
         raise HTTPException(status_code=404, detail="分类不存在")
-    if cat.get("type") != "image":
+    if cat.get("type") not in {"image", "data"}:
         raise HTTPException(status_code=400, detail="该分类暂不支持添加媒体")
     src = output_file_from_url(payload.url)
     if not src:
@@ -17042,7 +17898,7 @@ async def batch_add_asset_library_items(payload: AssetLibraryBatchAddRequest):
     cat = find_asset_category_in_library(lib, payload.category_id, payload.library_id)
     if not cat:
         raise HTTPException(status_code=404, detail="分类不存在")
-    if cat.get("type") != "image":
+    if cat.get("type") not in {"image", "data"}:
         raise HTTPException(status_code=400, detail="该分类暂不支持添加媒体")
     for entry in (payload.items or [])[:200]:
         entry.category_id = payload.category_id
@@ -17443,7 +18299,7 @@ async def batch_move_asset_library_items(payload: AssetLibraryBatchMoveRequest):
 
 @app.post("/api/asset-library/items/copy")
 async def batch_copy_asset_library_items(payload: AssetLibraryBatchMoveRequest):
-    """Copy selected image assets into another asset group without changing the source."""
+    """Copy selected data or image assets into another compatible group without changing the source."""
     ids = {str(item) for item in (payload.ids or []) if str(item)}
     if not ids:
         raise HTTPException(status_code=400, detail="No assets selected")
@@ -17451,15 +18307,15 @@ async def batch_copy_asset_library_items(payload: AssetLibraryBatchMoveRequest):
     target_cat = find_asset_category_in_library(lib, payload.target_category_id, payload.target_library_id)
     if not target_cat:
         raise HTTPException(status_code=404, detail="Target group does not exist")
-    if (target_cat.get("type") or "image") != "image":
-        raise HTTPException(status_code=400, detail="Only image groups support asset copies")
+    if (target_cat.get("type") or "image") not in {"image", "data"}:
+        raise HTTPException(status_code=400, detail="Only data and image groups support asset copies")
 
     copied = []
     for library in lib.get("libraries", []):
         if payload.library_id and library.get("id") != payload.library_id:
             continue
         for cat in library.get("categories", []):
-            if (cat.get("type") or "image") != "image":
+            if (cat.get("type") or "image") != (target_cat.get("type") or "image"):
                 continue
             for item in cat.get("items", []):
                 if item.get("id") not in ids:

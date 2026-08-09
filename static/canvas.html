@@ -21,7 +21,7 @@
     <script src="/static/js/theme.js?v=2026.07.17.1784611696"></script>
     <script src="/static/js/touch-mouse.js?v=2026.07.17.1784611696"></script>
     <script src="/static/js/i18n.js?v=2026.07.17.1784886838"></script>
-    <link rel="stylesheet" href="/static/css/canvas.css?v=2026.07.17.1785822883&ui=20260731.2">
+    <link rel="stylesheet" href="/static/css/canvas.css?v=2026.07.17.1786080880&ui=20260807.10">
     <link rel="stylesheet" href="/static/css/saima-workflow.css?v=2026.07.17.1784721833">
     <link rel="stylesheet" href="/static/css/saima-manual-workflow.css?v=2026.07.17.1784770196">
     <link rel="stylesheet" href="/static/css/image-annotation-editor.css?v=2026.07.17.1784635854">
@@ -46,7 +46,12 @@
                     <button class="tool-btn" data-canvas-tool-card="loop" onclick="addLoopNode()"><i data-lucide="repeat-2" class="w-4 h-4"></i><span data-i18n="canvas.loop">循环</span></button>
                     <button class="tool-btn" data-canvas-tool-card="llm" onclick="addLLMNode()"><i data-lucide="message-square-text" class="w-4 h-4"></i>LLM</button>
                     <button class="tool-btn" data-canvas-tool-card="hermes-agent" onclick="addHermesAgentNode()"><i data-lucide="briefcase-business" class="w-4 h-4"></i><span>Hermes</span></button>
+                    <button class="tool-btn" data-canvas-tool-card="data-import" onclick="openDataCanvasImporter()"><i data-lucide="file-up" class="w-4 h-4"></i><span>导入数据</span></button>
+                    <button class="tool-btn" data-canvas-tool-card="data-hermes-jd" onclick="addDataHermesNode(undefined,'jd')"><i data-lucide="shopping-bag" class="w-4 h-4"></i><span>京东分析</span></button>
+                    <button class="tool-btn" data-canvas-tool-card="data-hermes-tmall" onclick="addDataHermesNode(undefined,'tmall')"><i data-lucide="store" class="w-4 h-4"></i><span>天猫分析</span></button>
+                    <button class="tool-btn" data-canvas-tool-card="data-hermes-xiaohongshu" onclick="addDataHermesNode(undefined,'xiaohongshu')"><i data-lucide="book-open-check" class="w-4 h-4"></i><span>小红书分析</span></button>
                     <button class="tool-btn" data-canvas-tool-card="generator" onclick="addGeneratorNode()"><i data-lucide="wand-sparkles" class="w-4 h-4"></i><span data-i18n="canvas.apiGenerate">API生成</span></button>
+                    <button class="tool-btn" data-canvas-tool-card="gemini-image" onclick="addGeminiImageGeneratorNode()" title="固定调用本机 Gemini CLI 生图"><i data-lucide="sparkles" class="w-4 h-4"></i><span>Gemini 生图</span></button>
                     <button class="tool-btn" data-canvas-tool-card="msgen" onclick="addMsGenNode()"><i data-lucide="cloud-lightning" class="w-4 h-4"></i><span data-i18n="canvas.msGenerate">MS生成</span></button>
                     <button class="tool-btn" data-canvas-tool-card="video" onclick="addVideoNode()"><i data-lucide="clapperboard" class="w-4 h-4"></i><span data-i18n="canvas.videoGenerate">视频生成</span></button>
                     <button class="tool-btn" data-canvas-tool-card="gemini-web-video" onclick="addGeminiWebVideoTaskNode()" title="通过 Gemini 网页端手动生成视频"><i data-lucide="sparkles" class="w-4 h-4"></i><span>Gemini 视频任务</span></button>
@@ -76,7 +81,11 @@
                 <button class="menu-btn" onclick="menuAdd('loop')"><i data-lucide="repeat-2" class="w-4 h-4"></i><span data-i18n="canvas.loopNode">循环节点</span></button>
                 <button class="menu-btn" onclick="menuAdd('llm')"><i data-lucide="message-square-text" class="w-4 h-4"></i><span data-i18n="canvas.llmNode">LLM 节点</span></button>
                 <button class="menu-btn" onclick="menuAdd('hermes-agent')"><i data-lucide="briefcase-business" class="w-4 h-4"></i><span>Hermes</span></button>
-                <button class="menu-btn" onclick="menuAdd('videoAnalysis')"><i data-lucide="scan-video" class="w-4 h-4"></i><span>视频拆解</span></button>
+                <button class="menu-btn data-canvas-menu" onclick="menuAdd('data-import')"><i data-lucide="file-up" class="w-4 h-4"></i><span>导入数据</span></button>
+                <button class="menu-btn data-canvas-menu" onclick="menuAdd('data-hermes-jd')"><i data-lucide="chart-no-axes-combined" class="w-4 h-4"></i><span>京东分析</span></button>
+                <button class="menu-btn data-canvas-menu" onclick="menuAdd('data-hermes-tmall')"><i data-lucide="chart-line" class="w-4 h-4"></i><span>天猫分析</span></button>
+                <button class="menu-btn data-canvas-menu" onclick="menuAdd('data-hermes-xiaohongshu')"><i data-lucide="chart-bar-big" class="w-4 h-4"></i><span>小红书分析</span></button>
+                <button class="menu-btn" onclick="menuAdd('videoAnalysis')"><i data-lucide="scan-video" class="w-4 h-4"></i><span>Seedance 2.0 视频拆解</span></button>
                 <button class="menu-btn" onclick="menuAdd('gemini-web-video')"><i data-lucide="sparkles" class="w-4 h-4"></i><span>Gemini 网页视频任务</span></button>
                 <button class="menu-btn opportunity-create-only" onclick="menuAdd('opportunity-text')"><i data-lucide="notebook-pen" class="w-4 h-4"></i><span>文字素材</span></button>
                 <button class="menu-btn opportunity-create-only" onclick="menuAdd('opportunity-processor')"><i data-lucide="git-fork" class="w-4 h-4"></i><span>处理节点</span></button>
@@ -88,6 +97,7 @@
                 <button class="menu-btn saima-create-only" onclick="menuAdd('saima-visual-analysis')"><i data-lucide="palette" class="w-4 h-4"></i><span>&#x89c6;&#x89c9;&#x5206;&#x6790;</span></button>
                 <button class="menu-btn saima-create-only" onclick="menuAdd('saima-product-document')"><i data-lucide="file-text" class="w-4 h-4"></i><span>&#x4ea7;&#x54c1;&#x4ecb;&#x7ecd;&#x6587;&#x6863;</span></button>
                 <button class="menu-btn" onclick="menuAdd('generator')"><i data-lucide="wand-sparkles" class="w-4 h-4"></i><span data-i18n="canvas.apiGenerate">API生成</span></button>
+                <button class="menu-btn" onclick="menuAdd('gemini-image')"><i data-lucide="sparkles" class="w-4 h-4"></i><span>Gemini 生图</span></button>
                 <button class="menu-btn" onclick="menuAdd('msgen')"><i data-lucide="cloud-lightning" class="w-4 h-4"></i><span data-i18n="canvas.modelscopeGenerate">Modelscope生成</span></button>
                 <button class="menu-btn" onclick="menuAdd('video')"><i data-lucide="clapperboard" class="w-4 h-4"></i><span data-i18n="canvas.videoGenerateNode">视频生成</span></button>
                 <button class="menu-btn" onclick="menuAdd('rh')"><i data-lucide="workflow" class="w-4 h-4"></i><span data-i18n="canvas.rhGenerate">RH生成</span></button>
@@ -377,7 +387,7 @@
     <script src="/static/js/image-annotation-editor.js?v=2026.07.17.1785482822"></script>
     <script src="/static/js/saima-workflow.js?v=2026.07.17.1784770196"></script>
     <script src="/static/js/saima-manual-workflow.js?v=2026.07.17.1784781343"></script>
-    <script src="/static/js/opportunity-workflow.js?v=2026.07.17.1785470689"></script>
-    <script src="/static/js/canvas.js?v=2026.07.17.1785822883"></script>
+    <script src="/static/js/opportunity-workflow.js?v=2026.07.17.1786081083"></script>
+    <script src="/static/js/canvas.js?v=2026.07.17.1786082044&ui=20260807.10"></script>
 </body>
 </html>

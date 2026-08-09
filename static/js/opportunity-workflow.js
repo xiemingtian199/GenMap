@@ -3,6 +3,8 @@
 
     const WORKFLOW = 'product-opportunity-v1';
     const STATUS_LABELS = Object.freeze({draft:'草稿', waiting_input:'待输入', ready:'待运行', running:'运行中', waiting_data:'待补充数据', generated:'已生成', current:'当前版本', stale:'上游有新版本', old:'旧版本', blocked:'被阻断', failed:'失败', review:'待确认', confirmed:'已确认', completed:'已完成'});
+    const FULL_FUNCTION_WORKFLOWS = new Set(['product-opportunity-v1','full-canvas-v1','data-analysis-v1','video-replication-v1']);
+    const PROFILE_LABELS = Object.freeze({full:'\u5168\u529f\u80fd\u753b\u5e03',data:'\u6570\u636e\u753b\u5e03','video-replication':'\u89c6\u9891\u590d\u523b\u753b\u5e03'});
     const KIND_META = Object.freeze({
         asset:{title:'素材卡', subtitle:'本机导入的文件、图片或数据表；可作为处理节点输入。'},
         text_asset:{title:'文字素材卡', subtitle:'录入背景、数据、判断或待补充信息的唯一纯人工输入方式。'},
@@ -30,7 +32,21 @@
     function statusLabel(value){ return STATUS_LABELS[normalizeStatus(value)] || '草稿'; }
     function isNode(node){ return node?.type === 'opportunity-card'; }
     function kindOf(node){ return text(node?.data?.opportunityKind || node?.opportunityKind || '').trim(); }
-    function isProductOpportunityCanvas(canvas){ return text(canvas?.settings?.workflow) === WORKFLOW; }
+    function canvasProfile(canvas){
+        const settings=canvas?.settings || {};
+        const explicit=text(settings.canvas_profile || canvas?.profile).trim().toLowerCase();
+        const workflow=text(settings.workflow).trim();
+        if(explicit==='smart' || canvas?.kind==='smart' || workflow==='smart-media-v1') return 'smart';
+        if(['full','data','video-replication'].includes(explicit)) return explicit;
+        if(workflow==='data-analysis-v1') return 'data';
+        if(workflow==='video-replication-v1') return 'video-replication';
+        return 'full';
+    }
+    function isProductOpportunityCanvas(canvas){
+        const workflow=text(canvas?.settings?.workflow).trim();
+        return canvasProfile(canvas)!=='smart' && (!workflow || FULL_FUNCTION_WORKFLOWS.has(workflow));
+    }
+    function workspaceBadgeText(canvas,count=null){ const label=PROFILE_LABELS[canvasProfile(canvas)] || PROFILE_LABELS.full; return count==null ? `${label} \u00b7 \u672c\u5730\u5de5\u4f5c\u533a` : `${label} \u00b7 \u672c\u5730\u5de5\u4f5c\u533a \u00b7 ${count} \u4e2a\u7d20\u6750`; }
     function dataFor(node){
         if(!node.data || typeof node.data !== 'object') node.data = {};
         return node.data;
@@ -132,15 +148,20 @@
             badge.textContent = '产品机会 · 本地工作区';
             badge.style.cssText = 'margin-top:5px;border:1px solid #b8cdf0;border-radius:999px;background:#eef4ff;color:#1d4f91;font-size:11px;font-weight:800;padding:3px 8px;cursor:default;text-align:left';
             host.appendChild(badge);
+            badge.title = '\u7d20\u6750\u3001\u5206\u6790\u3001\u751f\u6210\u4e0e\u8f93\u51fa\u5747\u4fdd\u5b58\u5728\u672c\u673a\u9879\u76ee\u76ee\u5f55\u3002';
+            badge.textContent = workspaceBadgeText(canvas);
         }
         if(pendingCanvasId === canvas.id) return;
         pendingCanvasId = canvas.id;
+        let workspaceAssetCount = null;
         fetch(`/api/opportunity/workspaces/${encodeURIComponent(canvas.id)}`)
             .then(response => response.ok ? response.json() : Promise.reject(new Error('workspace unavailable')))
             .then(data => {
                 if(pendingCanvasId !== canvas.id) return;
                 const count = Array.isArray(data?.workspace?.assets) ? data.workspace.assets.length : 0;
                 badge.textContent = `产品机会 · 本地工作区 · ${count} 个素材`;
+                workspaceAssetCount = count;
+                queueMicrotask(() => { if(pendingCanvasId === canvas.id) badge.textContent = workspaceBadgeText(canvas,workspaceAssetCount); });
             })
             .catch(() => { if(pendingCanvasId === canvas.id) badge.textContent = '产品机会 · 本地工作区'; });
     }
@@ -493,6 +514,11 @@
     }
     function renderResult(node, root, actions){
         const data=dataFor(node);root.append(chip(node),note(KIND_META.result.subtitle));titleField(root,node,actions);root.appendChild(note(`父节点：${data.parentNodeId || '—'} · 输出版本 v${Math.max(1,Number(data.outputVersion)||1)}${data.templateSnapshot?.name ? ` · ${data.templateSnapshot.name}` : ''}`, '#667085'));
+        if(data.isFollowup){
+            const question=text(data.followupQuestion || '上游报告追问').replace(/\s+/g,' ').slice(0,88);
+            const scope=text(data.followupScope || '整份报告').replace(/\s+/g,' ').slice(0,68);
+            root.appendChild(note(`追问：${question} · 范围：${scope}`, '#175cd3'));
+        }
         const content=field(root,node,'结果正文','content',{multiline:true,rows:12,placeholder:'运行结果'},actions);content.title='双击在右侧阅读 Markdown 富文本';content.addEventListener('dblclick',event=>{event.preventDefault();event.stopPropagation();actions?.onOpenResultReader?.(node);});root.appendChild(note('双击结果正文，可在右侧以 Markdown 富文本阅读。','#667085'));const row=actionsRow();if(data.htmlReportUrl)row.appendChild(button('?? HTML ??','secondary',()=>actions?.onPreviewHtmlReport?.(node)));row.appendChild(button(data.current===false?'设为当前版本':'当前版本','primary',()=>actions?.onSetCurrentResult?.(node)));row.appendChild(button('另存为文字素材','secondary',()=>actions?.onPromoteResult?.(node)));root.appendChild(row);
     }    function renderWorkflowSlot(node, root, actions){
         const data=dataFor(node);root.append(chip(node),note(KIND_META.workflow_slot.subtitle));titleField(root,node,actions);root.appendChild(note(`${data.direction==='output'?'输出':'输入'}槽位 · ${data.required?'必填':'可选'}${data.multiple?' · 支持多份输入':''}`, '#155eef'));field(root,node,'接口说明','description',{multiline:true,rows:4,placeholder:'说明此接口需要什么信息'},actions);root.appendChild(note(`允许素材：${(data.allowedTypes || []).join('、') || '任意'}。通过连线填充；一键运行前会校验必填输入。`, '#667085'));
@@ -646,7 +672,6 @@
         loadTemplates, applyAnalysisTemplate, openTemplateSettings, reusableCustomAnalysisTemplates, saveReusableCustomAnalysisTemplate, loadTemplateLibrary, templateSnapshot, applyNodeTemplate, createProcessorFromTemplate, createTextAsset, createResult
     };
 })(window);
-
 
 
 

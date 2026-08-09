@@ -65,6 +65,7 @@ let pendingBatchDelete = '';
 let assetTreeEdit = null;
 let assetCategoryDrag = null;
 let workflowTreeEdit = null;
+let assetItemDrag = null;
 let promptTreeEdit = null;
 let pendingTreeDelete = '';
 let marqueeState = null;
@@ -447,12 +448,22 @@ function activeAssetLibrary(){
     const libs = assetLibraries();
     return libs.find(lib => lib.id === activeAssetLibraryId) || libs[0] || null;
 }
+const DATA_ASSET_UPLOAD_ACCEPT = '.xlsx,.xls,.xlsm,.csv,.tsv,.doc,.docx,.pdf,.md,.markdown,.txt,.rtf,.yaml,.yml,.json,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,text/plain,application/json,image/*';
+const MEDIA_ASSET_UPLOAD_ACCEPT = 'image/*,video/*,audio/*';
+function isDataAssetLibrary(library=activeAssetLibrary()){
+    return String(library?.id || '') === 'data' || String(library?.type || '').toLowerCase() === 'data';
+}
+function assetUploadAccept(library=activeAssetLibrary()){
+    return isDataAssetLibrary(library) ? DATA_ASSET_UPLOAD_ACCEPT : MEDIA_ASSET_UPLOAD_ACCEPT;
+}
 function activeWorkflowLibrary(){
     const libs = assetLibraries();
     return libs.find(lib => lib.id === activeWorkflowLibraryId) || libs[0] || null;
 }
 function assetCategories(){
-    return (activeAssetLibrary()?.categories || []).filter(cat => (cat.type || 'image') === 'image');
+    const library = activeAssetLibrary();
+    const expectedType = library?.id === 'data' ? 'data' : 'image';
+    return (library?.categories || []).filter(cat => String(cat.type || 'image').toLowerCase() === expectedType);
 }
 function workflowCategories(){
     const cats = [];
@@ -489,11 +500,11 @@ function workflowCount(){
     return workflowCategories().reduce((sum, cat) => sum + ((cat.items || []).length), 0);
 }
 function assetCountForLibrary(lib){
+    const categoryType = isDataAssetLibrary(lib) ? 'data' : 'image';
     return (lib?.categories || [])
-        .filter(cat => (cat.type || 'image') === 'image')
+        .filter(cat => (cat.type || 'image') === categoryType)
         .reduce((sum, cat) => sum + ((cat.items || []).length), 0);
-}
-function promptLibraries(){
+}function promptLibraries(){
     const libs = Array.isArray(promptLibrary.libraries) ? promptLibrary.libraries.filter(Boolean) : [];
     if(!libs.length) return [{id:'system', name:'系统提示词库', system:true, items:[], categories:[]}];
     const system = libs.filter(lib => lib.id === 'system');
@@ -570,6 +581,8 @@ function assetKind(item){
     const kind = String(item?.kind || item?.type || '').toLowerCase();
     if(kind.includes('video') || /\.(mp4|webm|mov|m4v)(\?|#|$)/.test(url)) return 'video';
     if(kind.includes('audio') || /\.(mp3|wav|flac|ogg|m4a)(\?|#|$)/.test(url)) return 'audio';
+    if(kind.includes('spreadsheet') || /\.(xlsx|xls|xlsm|csv|tsv)(\?|#|$)/.test(url)) return 'spreadsheet';
+    if(kind.includes('document') || /\.(pdf|doc|docx|rtf|md|markdown|yaml|yml)(\?|#|$)/.test(url)) return 'document';
     if(kind.includes('text') || /\.(txt|json|csv|srt|vtt|md)(\?|#|$)/.test(url)) return 'text';
     return 'image';
 }
@@ -697,6 +710,8 @@ function assetKindLabel(item){
     const kind = assetKind(item);
     if(kind === 'video') return '视频';
     if(kind === 'audio') return '音频';
+    if(kind === 'spreadsheet') return '表格';
+    if(kind === 'document') return '文档';
     if(kind === 'text') return '文本';
     return '图片';
 }
@@ -719,6 +734,8 @@ function assetThumb(item){
     // 视频用 poster（服务端生成的一帧）+ preload=none：不再为每个视频加载元数据，素材多时滚动顺畅。
     if(kind === 'video') return `<video src="${escapeAttr(item.url)}" poster="${escapeAttr(assetPreviewUrl(item.url, 256))}" muted preload="none" playsinline></video>`;
     if(kind === 'audio') return `<div class="asset-file-icon"><i data-lucide="file-audio"></i><span>音频</span></div>`;
+    if(kind === 'spreadsheet') return `<div class="asset-file-icon"><i data-lucide="file-spreadsheet"></i><span>表格</span></div>`;
+    if(kind === 'document') return `<div class="asset-file-icon"><i data-lucide="file-text"></i><span>文档</span></div>`;
     if(kind === 'text') return `<div class="asset-file-icon"><i data-lucide="file-text"></i><span>文本</span></div>`;
     return `<img src="${escapeAttr(assetPreviewUrl(item.url, 256))}" alt="${escapeAttr(item.name || 'asset')}" loading="lazy" decoding="async">`;
 }
@@ -2094,11 +2111,12 @@ function renderWorkflowDetail(item){
     `;
 }
 function renderUploadCard(cat){
+    const dataLibrary = isDataAssetLibrary();
     return `<button id="assetDrop" class="upload-grid-card" type="button" data-asset-upload ${!cat ? 'disabled' : ''}>
         <span class="upload-thumb"><i data-lucide="upload-cloud"></i></span>
         <span class="upload-body">
-            <strong>上传到当前分组</strong>
-            <small>拖入文件或点击上传</small>
+            <strong>${dataLibrary ? '\u4e0a\u4f20\u6570\u636e\u6587\u4ef6' : '\u4e0a\u4f20\u5230\u5f53\u524d\u5206\u7ec4'}</strong>
+            <small>${dataLibrary ? '\u652f\u6301\u8868\u683c\u3001Word\u3001PDF\u3001Markdown\u3001\u6587\u672c\u4e0e\u56fe\u7247\u4f50\u8bc1' : '\u62d6\u5165\u6587\u4ef6\u6216\u70b9\u51fb\u4e0a\u4f20'}</small>
         </span>
     </button>`;
 }
@@ -2117,8 +2135,9 @@ function renderAssetClipboardBar(){
 }
 function renderAssetTreeBranch(lib){
     const isActiveLib = lib.id === activeAssetLibraryId;
-    const cats = (lib.categories || []).filter(cat => (cat.type || 'image') === 'image');
-    const smartClasses = isActiveLib ? assetClassificationEntriesForLibrary(lib) : [];
+    const isDataLibrary = lib.id === 'data';
+    const cats = (lib.categories || []).filter(cat => String(cat.type || 'image').toLowerCase() === (isDataLibrary ? 'data' : 'image'));
+    const smartClasses = isActiveLib && !isDataLibrary ? assetClassificationEntriesForLibrary(lib) : [];
     const smartGroups = groupedAssetClassificationEntries(smartClasses);
     const activeClassEntry = isActiveLib ? activeAssetClassEntry() : null;
     const activeClassGroup = activeClassEntry ? assetClassificationEntryGroup(activeClassEntry)?.id : '';
@@ -2133,11 +2152,11 @@ function renderAssetTreeBranch(lib){
         <div class="tree-children">
             ${cats.length ? cats.map(cat => `<button class="tree-row tree-child ${isActiveLib && cat.id === activeAssetCategoryId && assetTreeFocus === 'category' ? 'active' : ''}" type="button" data-asset-cat="${escapeAttr(cat.id)}" data-asset-cat-lib="${escapeAttr(lib.id)}">
                 <span class="tree-elbow tree-category-drag-handle" draggable="true" data-asset-category-drag="${escapeAttr(cat.id)}" data-asset-category-drag-lib="${escapeAttr(lib.id)}" title="拖动调整分组顺序"><i data-lucide="grip-vertical"></i></span>
-                <span class="tree-row-icon"><i data-lucide="image"></i></span>
+                <span class="tree-row-icon"><i data-lucide="${isDataLibrary ? 'database' : 'image'}"></i></span>
                 <span class="tree-row-name">${escapeHtml(cat.name || '分组')}</span>
                 <span class="tree-row-count">${(cat.items || []).length}</span>
             </button>${isActiveLib && cat.id === activeAssetCategoryId && assetTreeFocus === 'category' ? renderAssetTreeActionBar('category') : ''}`).join('') : '<div class="tree-empty">暂无分组</div>'}
-            ${isActiveLib ? `<div class="tree-smart-class">
+            ${isActiveLib && !isDataLibrary ? `<div class="tree-smart-class">
                 <button class="tree-row tree-parent ${activeAssetClassFilter ? 'contains-active' : ''}" type="button" data-asset-class-root="${escapeAttr(lib.id)}">
                     <span class="tree-row-icon"><i data-lucide="tags"></i></span>
                     <span class="tree-row-name">智能分类</span>
@@ -2156,6 +2175,32 @@ function renderAssetTreeBranch(lib){
             </div>` : ''}
         </div>
     </div>`;
+}
+function clearAssetItemDragState(){
+    assetItemDrag = null;
+    root?.querySelectorAll('.asset-item-dragging,.asset-item-drag-over-before,.asset-item-drag-over-after').forEach(item => item.classList.remove('asset-item-dragging','asset-item-drag-over-before','asset-item-drag-over-after'));
+}
+async function reorderAssetItems(libraryId, categoryId, fromId, targetId, placeAfter=false){
+    if(!libraryId || !categoryId || !fromId || !targetId || fromId === targetId) return false;
+    const library=assetLibraries().find(item=>item.id===libraryId);
+    const category=(library?.categories || []).find(item=>item?.id===categoryId);
+    const items=[...(category?.items || [])];
+    const fromIndex=items.findIndex(item=>item?.id===fromId);
+    const targetIndexBefore=items.findIndex(item=>item?.id===targetId);
+    if(fromIndex<0 || targetIndexBefore<0) return false;
+    const [moved]=items.splice(fromIndex,1);
+    const targetIndex=items.findIndex(item=>item?.id===targetId);
+    items.splice(targetIndex + (placeAfter ? 1 : 0),0,moved);
+    const data=await apiJson('/api/asset-library/items/reorder',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({library_id:libraryId,category_id:categoryId,item_ids:items.map(item=>item.id)})
+    });
+    assetLibrary=data.library || assetLibrary;
+    activeAssetLibraryId=libraryId;
+    activeAssetCategoryId=categoryId;
+    setStatus('\u7d20\u6750\u987a\u5e8f\u5df2\u4fdd\u5b58');
+    render();
+    return true;
 }
 function clearAssetCategoryDragState(){
     assetCategoryDrag = null;
@@ -2211,8 +2256,9 @@ function renderAssetTreeInlineEdit(kind){
     </div>`;
 }
 function renderAssetCard(item){
-    return `<article class="asset-card ${item.id === selectedAssetId ? 'active' : ''}" data-asset-card="${escapeAttr(item.id)}">
+    return `<article class="asset-card ${item.id === selectedAssetId ? 'active' : ''}" draggable="true" data-asset-card="${escapeAttr(item.id)}" data-asset-item-drag="${escapeAttr(item.id)}">
         <input class="asset-card-check" type="checkbox" data-asset-check="${escapeAttr(item.id)}" ${selectedAssetIds.has(item.id) ? 'checked' : ''}>
+        <span class="asset-card-order-handle" draggable="true" data-asset-item-drag-handle title="Drag to reorder"><i data-lucide="grip-vertical"></i></span>
         <div class="asset-thumb">${assetThumb(item)}</div>
         <div class="asset-card-body">
             <div class="asset-card-name" title="${escapeAttr(item.name || '')}">${escapeHtml(item.name || 'asset')}</div>
@@ -2544,7 +2590,7 @@ function renderPromptDetail(item, readonly){
 }
 async function uploadFiles(files){
     const cat = activeAssetCategory();
-    if(!cat) throw new Error('请先创建图片分组');
+    if(!cat) throw new Error(activeAssetLibraryId === 'data' ? '请先创建数据分组' : '请先创建图片分组');
     const form = new FormData();
     [...files].forEach(file => form.append('files', file));
     const uploaded = await apiJson('/api/ai/upload', {method:'POST', body:form});
@@ -3626,7 +3672,7 @@ async function handleClick(event){
     if(target.closest?.('[data-asset-copy-to-canvas]')){ copySelectedAssetsToCanvas(); return; }
     if(target.closest?.('[data-asset-delete-selected]')){ await deleteSelectedAssets(); return; }
     if(target.closest?.('[data-asset-upload]')){
-        if(uploadInput) uploadInput.accept = 'image/*,video/*,audio/*';
+        if(uploadInput) uploadInput.accept = assetUploadAccept();
         uploadInput?.click();
         return;
     }
@@ -4024,7 +4070,7 @@ async function saveAssetTreeEdit(){
         assetLibrary = data.library || assetLibrary;
         assetTreeFocus = 'library';
     } else if(assetTreeEdit.kind === 'category-new'){
-        data = await apiJson('/api/asset-library/categories', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({library_id:activeAssetLibraryId, name, type:'image'})});
+        data = await apiJson('/api/asset-library/categories', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({library_id:activeAssetLibraryId, name, type:activeAssetLibraryId === 'data' ? 'data' : 'image'})});
         assetLibrary = data.library || assetLibrary;
         activeAssetCategoryId = data.category?.id || activeAssetCategoryId;
         activeAssetClassFilter = '';
@@ -4132,7 +4178,7 @@ async function deleteAssetLibrary(){
 async function createAssetCategory(){
     const name = window.prompt('分组名称', '新分组');
     if(!String(name || '').trim()) return;
-    const data = await apiJson('/api/asset-library/categories', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({library_id:activeAssetLibraryId, name, type:'image'})});
+    const data = await apiJson('/api/asset-library/categories', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({library_id:activeAssetLibraryId, name, type:activeAssetLibraryId === 'data' ? 'data' : 'image'})});
     assetLibrary = data.library || assetLibrary;
     activeAssetCategoryId = data.category?.id || activeAssetCategoryId;
     activeAssetClassFilter = '';
@@ -4774,7 +4820,48 @@ root.addEventListener('drop', event => {
     const placeAfter = category.classList.contains('category-drag-over-after');
     clearAssetCategoryDragState();
     reorderAssetCategories(drag.libraryId, drag.categoryId, category.dataset.assetCat || '', placeAfter).catch(err => setStatus(err.message || '保存分组顺序失败'));
-});root.addEventListener('dragover', event => {
+});
+root.addEventListener('dragstart', event => {
+    const card=event.target.closest?.('[data-asset-item-drag]');
+    if(!card) return;
+    const handle=event.target.closest?.('[data-asset-item-drag-handle]');
+    if(!handle || activeTab!=='assets' || assetManageMode || activeAssetClassFilter){
+        event.preventDefault();
+        return;
+    }
+    const libraryId=activeAssetLibraryId;
+    const categoryId=activeAssetCategoryId;
+    const itemId=card.dataset.assetItemDrag || '';
+    if(!libraryId || !categoryId || !itemId) return;
+    assetItemDrag={libraryId,categoryId,itemId};
+    card.classList.add('asset-item-dragging');
+    event.dataTransfer.effectAllowed='move';
+    event.dataTransfer.setData('text/plain',itemId);
+});
+root.addEventListener('dragover', event => {
+    const card=event.target.closest?.('[data-asset-item-drag]');
+    if(!assetItemDrag || !card || card.dataset.assetItemDrag===assetItemDrag.itemId) return;
+    event.preventDefault();
+    root.querySelectorAll('.asset-item-drag-over-before,.asset-item-drag-over-after').forEach(item=>item.classList.remove('asset-item-drag-over-before','asset-item-drag-over-after'));
+    const rect=card.getBoundingClientRect();
+    const placeAfter=event.clientY > rect.top + rect.height*.55 || (event.clientY >= rect.top + rect.height*.25 && event.clientY <= rect.top + rect.height*.75 && event.clientX > rect.left + rect.width*.5);
+    card.classList.add(placeAfter ? 'asset-item-drag-over-after' : 'asset-item-drag-over-before');
+    event.dataTransfer.dropEffect='move';
+});
+root.addEventListener('dragleave', event => {
+    event.target.closest?.('[data-asset-item-drag]')?.classList.remove('asset-item-drag-over-before','asset-item-drag-over-after');
+});
+root.addEventListener('dragend', () => clearAssetItemDragState());
+root.addEventListener('drop', event => {
+    const card=event.target.closest?.('[data-asset-item-drag]');
+    if(!assetItemDrag || !card || card.dataset.assetItemDrag===assetItemDrag.itemId) return;
+    event.preventDefault();
+    const drag=assetItemDrag;
+    const placeAfter=card.classList.contains('asset-item-drag-over-after');
+    clearAssetItemDragState();
+    reorderAssetItems(drag.libraryId,drag.categoryId,drag.itemId,card.dataset.assetItemDrag || '',placeAfter).catch(error=>setStatus(error.message || '\u4fdd\u5b58\u7d20\u6750\u987a\u5e8f\u5931\u8d25'));
+});
+root.addEventListener('dragover', event => {
     const drop = event.target.closest?.('#assetDrop, #localUploadDrop, #workflowDrop');
     if(!drop) return;
     event.preventDefault();

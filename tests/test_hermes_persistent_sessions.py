@@ -7,7 +7,7 @@ import main
 class HermesPersistentSessionTests(unittest.TestCase):
     def test_exposes_three_consolidated_hermes_roles_and_migrates_legacy_nodes(self):
         self.assertEqual(list(main.HERMES_PROFILE_CATALOG), ["dataops", "visualops", "productops"])
-        self.assertEqual(main.hermes_profile_catalog_entry("dataops")["label"], "\u6570\u636e\u8fd0\u8425")
+        self.assertEqual(main.hermes_profile_catalog_entry("dataops")["label"], "Hermes 数据分析员")
         self.assertEqual(main.hermes_profile_catalog_entry("launchassets"), {})
         source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
         self.assertIn("id:'dataops'", source)
@@ -65,6 +65,48 @@ class HermesPersistentSessionTests(unittest.TestCase):
         self.assertIn("data-hermes-open-output", source)
         self.assertIn("openOpportunityResultReader(node)", source)
 
+    def test_data_hermes_report_supports_traceable_follow_up_analysis(self):
+        source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
+        self.assertIn("function openHermesFollowupDrawer", source)
+        self.assertIn("function openHermesFollowupFromNode", source)
+        self.assertIn("function hermesFollowupContextCards", source)
+        self.assertIn("data-hermes-followup-output", source)
+        self.assertIn("parentOutputId", source)
+        self.assertIn("relation:'followup'", source)
+        self.assertIn("followupDataSnapshotAt", source)
+        workflow = (Path(__file__).resolve().parents[1] / "static" / "js" / "opportunity-workflow.js").read_text(encoding="utf-8")
+        self.assertIn("data.isFollowup", workflow)
+
+    def test_data_followup_reuses_dashboard_preview_instead_of_markdown_reader(self):
+        source = (Path(__file__).resolve().parents[1] / "static" / "js" / "canvas.js").read_text(encoding="utf-8")
+        self.assertIn("function openOpportunityResultReader(result, options={})", source)
+        self.assertIn("!options.forceMarkdown && source && activeHermesProfileId(source.hermesProfile)==='dataops'", source)
+        self.assertIn("openOpportunityHtmlReport(result);", source)
+        self.assertIn("openOpportunityResultReader(result,{forceMarkdown:true})", source)
+
+    def test_follow_up_manifest_keeps_original_report_context(self):
+        report = "x" * 7600
+        manifest = main.hermes_context_manifest({"cards": [
+            {"name": "source.csv", "media_kind": "spreadsheet", "text": "raw"},
+            {"name": "original report", "media_kind": "analysis_result", "is_followup_report": True, "text": report},
+        ]})
+        self.assertIn("x" * 7000, manifest)
+
+    def test_dataops_manifest_uses_preextracted_file_evidence(self):
+        context = {"cards": [{
+            "name": "daily-data.xlsx",
+            "media_kind": "spreadsheet",
+            "text": "Imported spreadsheet material.",
+            "extracted_text": "field_a,field_b\n2026-08-01,123\n",
+        }]}
+        manifest = main.hermes_context_manifest(context, profile_id="dataops")
+        self.assertIn("extracted data", manifest)
+        self.assertIn("field_a,field_b", manifest)
+        self.assertNotIn("Imported spreadsheet material.", manifest)
+        prompt = main.hermes_agent_prompt("dataops", "Analyze the daily trend.", context, "hermes_" + "d" * 32)
+        self.assertIn("Do not re-open, re-read, or inspect the same copied spreadsheet", prompt)
+        self.assertIn("field_a,field_b", prompt)
+
 
     def test_html_report_escapes_untrusted_markup(self):
         report = main.hermes_report_html("????", "# ??\n\n<script>alert('unsafe')</script>")
@@ -106,6 +148,23 @@ class HermesPersistentSessionTests(unittest.TestCase):
         self.assertIn("<svg", report)
         self.assertNotIn("<script", report)
         self.assertEqual(result["report_preview_url"], f"/api/hermes-agent/tasks/{task_id}/report.html")
+
+    def test_dataops_html_report_uses_traceable_dashboard_shell(self):
+        task_id = "hermes_" + "c" * 32
+        result = {"summary":"ok", "report_html":"<section id='metrics' class='dashboard-kpis'><article class='metric-card'><small>GMV</small><strong>100</strong></article></section>"}
+        run_dir = Path(__file__).resolve().parent / "fixtures" / ".hermes-dashboard-report-tmp"
+        run_dir.mkdir(exist_ok=True)
+        try:
+            main.write_hermes_html_report(run_dir, task_id, result, "dataops", "test task")
+            report = (run_dir / "report.html").read_text(encoding="utf-8")
+        finally:
+            report_path = run_dir / "report.html"
+            if report_path.exists():
+                report_path.unlink()
+            run_dir.rmdir()
+        self.assertIn("dashboard-shell", report)
+        self.assertIn("dashboard-kpis", report)
+        self.assertIn("test task", report)
 
 
 if __name__ == "__main__":

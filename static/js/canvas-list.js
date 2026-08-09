@@ -58,11 +58,12 @@ const newProjectInput = document.getElementById('newProjectInput');
 const newProjectConfirm = document.getElementById('newProjectConfirm');
 const newProjectCancel = document.getElementById('newProjectCancel');
 const newCanvasBtn = document.getElementById('newCanvasBtn');
-const newSaimaCanvasBtn = document.getElementById('newSaimaCanvasBtn');
+
 const boardRefreshBtn = document.getElementById('boardRefresh');
 const boardResetViewBtn = document.getElementById('boardResetView');
 const pasteCanvasBtn = document.getElementById('pasteCanvasBtn');
 const emptyCreateCanvasBtn = document.getElementById('emptyCreateCanvasBtn');
+
 const statusEl = document.getElementById('boardStatus');
 
 /* ===== State ===== */
@@ -387,7 +388,29 @@ function renderBoard(){
 }
 
 function buildCard(c){
+function canvasProfile(c){
+    const explicit = String(c?.profile || '').trim().toLowerCase();
+    if(['full','smart','data','video-replication'].includes(explicit)) return explicit;
+    const workflow = String(c?.workflow || '').trim();
+    if((c?.kind || 'classic') === 'smart' || workflow === 'smart-media-v1') return 'smart';
+    if(workflow === 'data-analysis-v1') return 'data';
+    if(workflow === 'video-replication-v1') return 'video-replication';
+    return 'full';
+}
+
+function canvasProfileMeta(c){
+    const profile = canvasProfile(c);
+    const meta = {
+        full: {label:()=>L('\u5168\u529f\u80fd\u753b\u5e03','Full canvas')},
+        smart: {label:()=>L('\u667a\u80fd\u753b\u5e03','Smart canvas')},
+        data: {label:()=>L('\u6570\u636e\u753b\u5e03','Data canvas')},
+        'video-replication': {label:()=>L('\u89c6\u9891\u590d\u523b\u753b\u5e03','Video replication')}
+    };
+    return {id:profile, ...(meta[profile] || meta.full)};
+}
+
     const isSmart = (c.kind || 'classic') === 'smart';
+    const profileMeta = canvasProfileMeta(c);
     const card = document.createElement('div');
     card.className = 'ws-card'
         + (String(c.color || '').trim() ? ' cc-marked' : '')
@@ -416,6 +439,11 @@ function buildCard(c){
             </div>
         </div>`;
     attachCardDrag(card, c);
+    const kindBadge = card.querySelector('.ws-card-kind');
+    if(kindBadge){
+        kindBadge.classList.add(`profile-${profileMeta.id}`);
+        kindBadge.textContent = profileMeta.label();
+    }
     const menuBtn = card.querySelector('.ws-card-menu');
     menuBtn.onmousedown = e => e.stopPropagation();
     menuBtn.onclick = e => { e.stopPropagation(); openCardMenu(c.id, menuBtn); };
@@ -493,26 +521,88 @@ const CANVAS_CREATE_TYPES = {
     }
 };
 
+
+// New boards are explicit profiles. The former classic and product-opportunity
+// options both resolve to the unified full-function classic editor.
+delete CANVAS_CREATE_TYPES.classic;
+delete CANVAS_CREATE_TYPES.smart;
+delete CANVAS_CREATE_TYPES['product-opportunity'];
+Object.assign(CANVAS_CREATE_TYPES, {
+    full: {
+        kind:'classic', workflow:'full-canvas-v1', profile:'full', icon:'layers',
+        label:()=>L('\u5168\u529f\u80fd\u753b\u5e03','Full canvas'),
+        hint:()=>L('\u878d\u5408\u666e\u901a\u753b\u5e03\u4e0e\u4ea7\u54c1\u673a\u4f1a\u5de5\u4f5c\u53f0\uff0c\u53ef\u8c03\u7528\u5b8c\u6574\u7d20\u6750\u3001\u8282\u70b9\u3001\u5de5\u4f5c\u6d41\u4e0e\u8f93\u51fa\u529f\u80fd\u3002','Unified materials, nodes, workflows, and outputs.'),
+    },
+    smart: {
+        kind:'smart', workflow:'smart-media-v1', profile:'smart', icon:'sparkles',
+        label:()=>L('\u667a\u80fd\u753b\u5e03','Smart canvas'),
+        hint:()=>L('\u4fdd\u7559\u5feb\u901f\u56fe\u50cf\u3001\u89c6\u9891\u5904\u7406\u4e0e\u751f\u6210\u5de5\u4f5c\u53f0\u3002','Fast image and video processing workspace.'),
+    },
+    data: {
+        kind:'classic', workflow:'data-analysis-v1', profile:'data', icon:'chart-column-big',
+        label:()=>L('\u6570\u636e\u753b\u5e03','Data canvas'),
+        hint:()=>L('\u805a\u7126\u8868\u683c\u3001\u8d8b\u52bf\u3001\u56fe\u8868\u4e0e\u53ef\u8ffd\u6eaf\u5206\u6790\u8f93\u51fa\u3002','Focused on tables, trends, charts, and traceable analysis.'),
+    },
+    'video-replication': {
+        kind:'classic', workflow:'video-replication-v1', profile:'video-replication', icon:'film',
+        label:()=>L('\u89c6\u9891\u590d\u523b\u753b\u5e03','Video replication'),
+        hint:()=>L('\u805a\u7126\u89c6\u9891\u62c6\u955c\u3001\u9996\u5c3e\u5e27\u66ff\u6362\u3001\u63d0\u793a\u8bcd\u4e0e\u89c6\u9891\u751f\u6210\u8854\u63a5\u3002','Shot breakdown, frame replacement, prompts, and video handoff.'),
+    }
+});
+
 let createCardEl = null;
-let createCanvasType = 'classic';
+let createCanvasType = 'full';
 
 function closeCreateCard(){ createCardEl?.remove(); createCardEl = null; }
-function canvasCreateSpec(type){ return CANVAS_CREATE_TYPES[type] || CANVAS_CREATE_TYPES.classic; }
+function canvasCreateSpec(type){ return CANVAS_CREATE_TYPES[type] || CANVAS_CREATE_TYPES.full; }
+function attachCreateCardDrag(card, onPositionChange){
+    const handle = card.querySelector('[data-create-card-drag-handle]');
+    if(!handle) return;
+    handle.addEventListener('mousedown', event => {
+        if(event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const startWorld = screenToWorld(event.clientX, event.clientY);
+        const startX = Number.parseFloat(card.style.left) || 0;
+        const startY = Number.parseFloat(card.style.top) || 0;
+        let moved = false;
+        card.classList.add('dragging');
+        const onMove = moveEvent => {
+            const point = screenToWorld(moveEvent.clientX, moveEvent.clientY);
+            const nextX = startX + point.x - startWorld.x;
+            const nextY = startY + point.y - startWorld.y;
+            if(Math.abs(nextX - startX) > 1 || Math.abs(nextY - startY) > 1) moved = true;
+            card.style.left = `${nextX}px`;
+            card.style.top = `${nextY}px`;
+            onPositionChange?.({ x: nextX, y: nextY });
+        };
+        const onUp = () => {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            card.classList.remove('dragging');
+            if(moved) handle.focus({ preventScroll: true });
+        };
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+    });
+}
 function createGroupOptions(selectedProjectId){
     const rows = projects.length ? projects : [{ id: 'default', name: L('默认项目','Default') }];
     return rows.map(project => `<option value="${escapeAttr(project.id)}"${project.id === selectedProjectId ? ' selected' : ''}>${escapeHtml(project.name || L('未命名分组','Untitled group'))}</option>`).join('');
 }
 
-function openCreateCard(worldPt, initialType = 'classic'){
+function openCreateCard(worldPt, initialType = 'full'){
     closeCreateCard();
     closeCardMenu();
-    createCanvasType = CANVAS_CREATE_TYPES[initialType] ? initialType : 'classic';
+    createCanvasType = CANVAS_CREATE_TYPES[initialType] ? initialType : 'full';
+    const initialWorldPt = { x: Number(worldPt?.x) || 0, y: Number(worldPt?.y) || 0 };
+    let draftWorldPt = { ...initialWorldPt };
     const el = document.createElement('div');
     el.className = 'ws-create-card';
-    el.style.left = worldPt.x + 'px';
-    el.style.top = worldPt.y + 'px';
+    el.style.left = initialWorldPt.x + 'px';
+    el.style.top = initialWorldPt.y + 'px';
     el.innerHTML = `
-        <div class="ws-create-title">${L('新建画布','New canvas')}</div>
+        <div class="ws-create-title" data-create-card-drag-handle tabindex="0">${L('新建画布','New canvas')}</div>
         <label class="ws-create-field">
             <span class="ws-create-label">${L('画布名称','Canvas name')} <b aria-hidden="true">*</b></span>
             <input class="ws-create-input" type="text" maxlength="80" placeholder="${L('例如：8 月口腔护理竞品研究','Example: August oral-care competitor research')}" autocomplete="off">
@@ -534,6 +624,7 @@ function openCreateCard(worldPt, initialType = 'classic'){
         </div>`;
     boardWorld.appendChild(el);
     createCardEl = el;
+    attachCreateCardDrag(el, point => { draftWorldPt = point; });
     el.addEventListener('mousedown', event => event.stopPropagation());
     const input = el.querySelector('.ws-create-input');
     const groupSelect = el.querySelector('.ws-create-select');
@@ -551,7 +642,7 @@ function openCreateCard(worldPt, initialType = 'classic'){
         title: input.value.trim(),
         type: createCanvasType,
         project: groupSelect.value,
-        worldPt,
+        worldPt: draftWorldPt,
         confirmButton,
         input
     });
@@ -586,6 +677,7 @@ async function createCanvasOnBoard({ title, type, project, worldPt, confirmButto
                 icon: spec.icon,
                 kind: spec.kind,
                 workflow: spec.workflow,
+                profile: spec.profile || '',
                 project: projectId,
                 board_x: Math.round(worldPt.x),
                 board_y: Math.round(worldPt.y)
@@ -597,6 +689,11 @@ async function createCanvasOnBoard({ title, type, project, worldPt, confirmButto
         if(!canvas?.id) throw new Error('create canvas returned no canvas');
         canvas.project = canvas.project || projectId;
         canvas.kind = canvas.kind || spec.kind;
+        // Keep the selected profile visible immediately.  The server now
+        // returns this normalized too, but retaining the local fallback makes
+        // a stale desktop cache unable to downgrade a data canvas to "full".
+        canvas.workflow = canvas.workflow || spec.workflow || '';
+        canvas.profile = canvas.profile || spec.profile || '';
         canvas.board_x = canvas.board_x ?? Math.round(worldPt.x);
         canvas.board_y = canvas.board_y ?? Math.round(worldPt.y);
         canvases.push(canvas);
@@ -1062,7 +1159,7 @@ board.addEventListener('dblclick', e => {
 });
 
 newCanvasBtn.addEventListener('click', () => openCreateCard(boardCenterWorld()));
-newSaimaCanvasBtn?.addEventListener('click', () => openCreateCard(boardCenterWorld(), 'product-opportunity'));
+
 emptyCreateCanvasBtn?.addEventListener('mousedown', e => e.stopPropagation());
 emptyCreateCanvasBtn?.addEventListener('click', e => {
     e.stopPropagation();
