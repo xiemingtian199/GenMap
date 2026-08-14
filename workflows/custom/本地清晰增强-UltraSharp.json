@@ -1,0 +1,35 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "_meta": {"title": "输入图片"},
+    "inputs": {"image": "请通过画布上传图片"}
+  },
+  "2": {
+    "class_type": "UpscaleModelLoader",
+    "_meta": {"title": "4x-UltraSharp 放大模型"},
+    "inputs": {"model_name": "4x-UltraSharp.pth"}
+  },
+  "3": {
+    "class_type": "ImageUpscaleWithModel",
+    "_meta": {"title": "AI 超分放大"},
+    "inputs": {
+      "upscale_model": ["2", 0],
+      "image": ["1", 0]
+    }
+  },
+  "4": {
+    "class_type": "ImageSharpen",
+    "_meta": {"title": "细节锐化"},
+    "inputs": {
+      "sharpen_radius": 1,
+      "sigma": 0.6,
+      "alpha": 0.3,
+      "image": ["3", 0]
+    }
+  },
+  "5": {
+    "class_type": "SaveImage",
+    "_meta": {"title": "保存清晰增强结果"},
+    "inputs": {"filename_prefix": "GenMap/DetailEnhance_UltraSharp", "images": ["4", 0]}
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "_meta": {"title": "输入图片"},
+    "inputs": {"image": "请通过画布上传图片"}
+  },
+  "2": {
+    "class_type": "UpscaleModelLoader",
+    "_meta": {"title": "Real-ESRGAN 通用去噪模型"},
+    "inputs": {"model_name": "RealESRGAN_x4plus.pth"}
+  },
+  "3": {
+    "class_type": "ImageUpscaleWithModel",
+    "_meta": {"title": "AI 去噪与细节恢复"},
+    "inputs": {
+      "upscale_model": ["2", 0],
+      "image": ["1", 0]
+    }
+  },
+  "4": {
+    "class_type": "ImageSharpen",
+    "_meta": {"title": "温和细节恢复"},
+    "inputs": {
+      "sharpen_radius": 1,
+      "sigma": 0.5,
+      "alpha": 0.15,
+      "image": ["3", 0]
+    }
+  },
+  "5": {
+    "class_type": "SaveImage",
+    "_meta": {"title": "保存去噪结果"},
+    "inputs": {"filename_prefix": "GenMap/Denoise_RealESRGAN", "images": ["4", 0]}
+  }
+}

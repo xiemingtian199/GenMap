@@ -1,0 +1,39 @@
+{
+  "1": {
+    "class_type": "LoadImage",
+    "_meta": {"title": "输入商品图片"},
+    "inputs": {"image": "请通过画布上传图片"}
+  },
+  "2": {
+    "class_type": "LoadBackgroundRemovalModel",
+    "_meta": {"title": "BiRefNet 智能抠图模型"},
+    "inputs": {"bg_removal_name": "birefnet.safetensors"}
+  },
+  "3": {
+    "class_type": "RemoveBackground",
+    "_meta": {"title": "提取商品主体遮罩"},
+    "inputs": {
+      "bg_removal_model": ["2", 0],
+      "image": ["1", 0]
+    }
+  },
+  "4": {
+    "class_type": "ProductWhiteBackground",
+    "_meta": {"title": "白底图与统一尺寸"},
+    "inputs": {
+      "image": ["1", 0],
+      "mask": ["3", 0],
+      "width": 1200,
+      "height": 1200,
+      "margin": 120
+    }
+  },
+  "5": {
+    "class_type": "SaveImage",
+    "_meta": {"title": "保存白底标准图"},
+    "inputs": {
+      "filename_prefix": "GenMap/Product_WhiteBackground",
+      "images": ["4", 0]
+    }
+  }
+}

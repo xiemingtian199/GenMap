@@ -1,0 +1,16 @@
+{
+  "title": "本地清晰增强（GTX 1080 / UltraSharp）",
+  "fields": [
+    {
+      "id": "input_image",
+      "node": "1",
+      "input": "image",
+      "name": "待增强的图片",
+      "type": "image",
+      "default": "",
+      "options": [],
+      "random_enabled": false
+    }
+  ],
+  "mini_cards": {}
+}

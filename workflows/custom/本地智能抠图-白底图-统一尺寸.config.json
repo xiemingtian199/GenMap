@@ -1,0 +1,55 @@
+{
+  "title": "本地智能抠图 · 白底图 · 统一尺寸（GTX 1080）",
+  "fields": [
+    {
+      "id": "input_image",
+      "node": "1",
+      "input": "image",
+      "name": "待处理的商品图片",
+      "type": "image",
+      "default": "",
+      "options": [],
+      "random_enabled": false
+    },
+    {
+      "id": "output_width",
+      "node": "4",
+      "input": "width",
+      "name": "输出宽度（像素）",
+      "type": "number",
+      "default": 1200,
+      "min": 64,
+      "max": 8192,
+      "step": 1,
+      "options": [],
+      "random_enabled": false
+    },
+    {
+      "id": "output_height",
+      "node": "4",
+      "input": "height",
+      "name": "输出高度（像素）",
+      "type": "number",
+      "default": 1200,
+      "min": 64,
+      "max": 8192,
+      "step": 1,
+      "options": [],
+      "random_enabled": false
+    },
+    {
+      "id": "product_margin",
+      "node": "4",
+      "input": "margin",
+      "name": "商品四周留白（像素）",
+      "type": "number",
+      "default": 120,
+      "min": 0,
+      "max": 2048,
+      "step": 1,
+      "options": [],
+      "random_enabled": false
+    }
+  ],
+  "mini_cards": {}
+}
