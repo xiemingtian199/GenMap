@@ -1,7 +1,27 @@
 import unittest
+import zipfile
+from io import BytesIO
 from pathlib import Path
 
 import main
+
+
+def tabular_workbook_bytes(data_rows: int = 1305) -> bytes:
+    stream = BytesIO()
+    rows = ['<row r="1"><c r="A1" t="inlineStr"><is><t>date</t></is></c><c r="B1" t="inlineStr"><is><t>gmv</t></is></c></row>']
+    for row_number in range(2, data_rows + 2):
+        rows.append(f'<row r="{row_number}"><c r="A{row_number}" t="inlineStr"><is><t>2026-08-{(row_number % 28) + 1:02d}</t></is></c><c r="B{row_number}"><v>{row_number}</v></c></row>')
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr(
+            "xl/workbook.xml",
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="daily" sheetId="1" r:id="rId1" /></sheets></workbook>',
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" /></Relationships>',
+        )
+        archive.writestr("xl/worksheets/sheet1.xml", '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + "".join(rows) + "</sheetData></worksheet>")
+    return stream.getvalue()
 
 
 class HermesPersistentSessionTests(unittest.TestCase):
@@ -104,8 +124,27 @@ class HermesPersistentSessionTests(unittest.TestCase):
         self.assertIn("field_a,field_b", manifest)
         self.assertNotIn("Imported spreadsheet material.", manifest)
         prompt = main.hermes_agent_prompt("dataops", "Analyze the daily trend.", context, "hermes_" + "d" * 32)
-        self.assertIn("Do not re-open, re-read, or inspect the same copied spreadsheet", prompt)
+        self.assertIn("No complete structured table bundle is available", prompt)
+        self.assertNotIn("Do not re-open, re-read, or inspect the same copied spreadsheet", prompt)
         self.assertIn("field_a,field_b", prompt)
+
+    def test_dataops_context_builds_complete_xlsx_bundle_beyond_inline_excerpt_limit(self):
+        bundle = main._full_xlsx_tabular_bundle(BytesIO(tabular_workbook_bytes()))
+        bundle["source_name"] = "daily.xlsx"
+        bundle["total_rows"] = sum(sheet["row_count"] for sheet in bundle["sheets"])
+        self.assertTrue(bundle["coverage"]["complete"])
+        self.assertEqual(bundle["total_rows"], 1305)
+        self.assertEqual(len(bundle["sheets"][0]["rows"]), 1305)
+        summary = main.hermes_tabular_bundle_summary(bundle)
+        context = {"cards": [{
+            "name": "daily.xlsx", "media_kind": "spreadsheet", "full_data_file": "data/01_daily.full-data.json", "data_coverage": summary,
+        }], "data_bundle_manifest": [{"name": "daily.xlsx", "full_data_file": "data/01_daily.full-data.json", **summary}]}
+        manifest = main.hermes_context_manifest(context, profile_id="dataops")
+        self.assertIn("full tabular data", manifest)
+        self.assertIn("rows=1305", manifest)
+        prompt = main.hermes_agent_prompt("dataops", "Analyze all rows.", context, "hermes_" + "f" * 32)
+        self.assertIn("fully parsed the table sources", prompt)
+        self.assertIn("data/01_daily.full-data.json", prompt)
 
 
     def test_html_report_escapes_untrusted_markup(self):
@@ -164,7 +203,31 @@ class HermesPersistentSessionTests(unittest.TestCase):
             run_dir.rmdir()
         self.assertIn("dashboard-shell", report)
         self.assertIn("dashboard-kpis", report)
+        self.assertIn("dashboard-data-health", report)
+        self.assertIn("dashboard-action-card", report)
+        self.assertIn('data-dashboard-version="2"', report)
+        self.assertNotIn("Hermes Hermes", report)
         self.assertIn("test task", report)
+
+    def test_dataops_prompt_requires_visual_reading_order_without_fabricated_metrics(self):
+        prompt = main.hermes_agent_prompt("dataops", "Analyze the daily trend.", {"cards": [{
+            "name": "daily-data.xlsx",
+            "media_kind": "spreadsheet",
+            "extracted_text": "date,gmv\n2026-08-01,123\n",
+        }]}, "hermes_" + "e" * 32)
+        self.assertIn("dashboard-data-health", prompt)
+        self.assertIn("dashboard-hero-grid", prompt)
+        self.assertIn("dashboard-action-card", prompt)
+        self.assertIn("prefer no chart to a weak chart", prompt)
+        self.assertIn("do not render an 'Execution metadata' section", prompt)
+
+    def test_legacy_data_dashboard_is_served_with_compact_metadata(self):
+        legacy = """<!doctype html><html><head><title>Hermes Hermes 数据分析员 报告</title></head><body><div class=\"dashboard-shell\"><h1>Hermes Hermes 数据分析员 报告</h1><section class=\"execution-metadata\"><h3>Execution metadata</h3><p>very long context</p></section></div></body></html>"""
+        upgraded = main.hermes_upgrade_legacy_dashboard_html(legacy)
+        self.assertIn('data-dashboard-version="2"', upgraded)
+        self.assertIn("legacy-data-context", upgraded)
+        self.assertIn("genmap-data-dashboard-legacy-compat", upgraded)
+        self.assertNotIn("Hermes Hermes", upgraded)
 
 
 if __name__ == "__main__":

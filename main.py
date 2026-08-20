@@ -29,6 +29,7 @@ import functools
 import html
 from html.parser import HTMLParser
 import copy
+import csv
 from pathlib import Path
 import xml.etree.ElementTree as ET
 from typing import List, Dict, Any, Optional, Tuple
@@ -38,7 +39,7 @@ import saima_workflow as saima
 import saima_api
 import opportunity_workspace
 from PIL import Image, ImageOps
-from io import BytesIO
+from io import BytesIO, StringIO
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, UploadFile, File, Form, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
@@ -230,6 +231,17 @@ async def startup_event():
         await asyncio.to_thread(migrate_mislabeled_image_extensions)
     except Exception as exc:
         print(f"纠正图片扩展名失败: {exc}")
+    # Start the configured local ComfyUI in the background with the canvas.
+    # It is intentionally not awaited so the canvas remains available if a
+    # model runtime is slow or misconfigured; node execution still retries the
+    # same guarded readiness path and reports a clear error if needed.
+    if COMFYUI_START_ON_CANVAS_BOOT:
+        async def start_local_comfyui_with_canvas():
+            try:
+                await asyncio.to_thread(ensure_configured_comfyui_backends)
+            except Exception as exc:
+                print(f"随画布启动本地 ComfyUI 失败: {exc}")
+        asyncio.create_task(start_local_comfyui_with_canvas())
 
 @app.websocket("/ws/stats")
 async def websocket_endpoint(websocket: WebSocket, client_id: str = None):
@@ -338,6 +350,8 @@ GLOBAL_CONFIG_LOCK = Lock()
 CONVERSATION_LOCK = Lock()
 CANVAS_LOCK = Lock()
 LOAD_LOCK = Lock()
+COMFYUI_START_LOCK = Lock()
+COMFYUI_AUTO_START_PROCESS = None
 RUNNINGHUB_WORKFLOW_LOCK = Lock()
 NEXT_TASK_ID = 1
 UPDATE_LOCK = Lock()
@@ -573,6 +587,16 @@ load_env_file()
 
 COMFYUI_INSTANCES = [s.strip() for s in os.getenv("COMFYUI_INSTANCES", "127.0.0.1:8188").split(",") if s.strip()]
 COMFYUI_ADDRESS = COMFYUI_INSTANCES[0]
+# For the bundled local workflows, start ComfyUI only when its loopback backend is
+# actually requested. Remote and LAN backends are never launched by this process.
+COMFYUI_AUTO_START = str(os.getenv("COMFYUI_AUTO_START", "true")).strip().lower() not in {"0", "false", "no", "off"}
+COMFYUI_AUTO_START_TIMEOUT = max(5.0, float(os.getenv("COMFYUI_AUTO_START_TIMEOUT", "90")))
+# Keep the local model service warm when the canvas starts, so the first node
+# run never has to race a cold ComfyUI process. Set false for manual/on-demand use.
+COMFYUI_START_ON_CANVAS_BOOT = str(os.getenv("COMFYUI_START_ON_CANVAS_BOOT", "true")).strip().lower() not in {"0", "false", "no", "off"}
+COMFYUI_LOCAL_ROOT = os.path.abspath(os.path.expanduser(os.getenv(
+    "COMFYUI_LOCAL_ROOT", r"E:\\comfyUI\\ComfyUI_windows_portable"
+)))
 
 AI_BASE_URL = os.getenv("COMFLY_BASE_URL", "https://ai.comfly.chat").rstrip("/")
 AI_API_KEY = os.getenv("COMFLY_API_KEY", "")
@@ -732,6 +756,7 @@ Return valid JSON only, with all human-readable values written in Simplified Chi
   "own_product_script":"",
   "product_integration_logic":"",
   "product_placement_logic":"",
+  "characters":[{"character_id":"", "name":"", "role":"", "appearance":"", "wardrobe":"", "temperament":"", "action_rules":"", "continuity_lock":"", "turnaround_prompt":""}],
   "character_profile":{"role":"", "appearance":"", "wardrobe":"", "temperament":"", "action_rules":"", "turnaround_prompt":""},
   "scenes":[{"scene_id":"", "scene_name":"", "description":"", "generation_prompt":""}],
   "shots":[{
@@ -741,6 +766,73 @@ Return valid JSON only, with all human-readable values written in Simplified Chi
   }],
   "manual_review":[]
 }"""
+
+# A long source video can contain dozens of shots.  Asking the upstream model
+# to return every project-level field and every shot in one response is fragile
+# on OpenAI-compatible gateways: a disconnect can happen before an HTTP
+# response is returned, leaving the canvas with no usable checkpoint.  Split
+# the rewrite into a compact project plan and bounded shot batches instead.
+SEEDANCE_VIDEO_SCRIPT_REWRITE_PROJECT_JSON_SYSTEM_PROMPT = """You are an e-commerce video script planner. The user message contains a compact source-video analysis and a rewrite brief. Create an original own-product video plan. Borrow only abstract shot functions, pacing, and scene rhythm; never copy source brands, packaging, captions, prices, logos, identifiable persons, or proprietary visual assets.
+
+Do not invent claims, certifications, price, or performance that the user did not provide. The character is an original adult, not a celebrity, influencer, or identifiable real person. Character and scene prompts must be concise, original, usable with Image2, and contain no text, logo, product, collage, or celebrity likeness.
+
+Return valid JSON only, with all human-readable values in Simplified Chinese. Do not return shots in this response:
+{
+  "summary":"", "evidence_boundary":"", "rewritten_script":"", "own_product_script":"",
+  "product_integration_logic":"", "product_placement_logic":"",
+  "character_profile":{"role":"", "appearance":"", "wardrobe":"", "temperament":"", "action_rules":"", "turnaround_prompt":""},
+  "scenes":[{"scene_id":"", "scene_name":"", "description":"", "generation_prompt":""}],
+  "manual_review":[]
+}
+
+Keep the rewritten_script within 900 Chinese characters. Each profile field and each scene prompt should be concise and directly usable."""
+
+SEEDANCE_VIDEO_SCRIPT_REWRITE_SHOT_BATCH_JSON_SYSTEM_PROMPT = """You are an e-commerce video script planner. The user message contains an approved project plan and a bounded batch of source shot observations. Rewrite every supplied shot_id exactly once into an original own-product execution plan. Borrow only the abstract purpose, pacing, and camera function. Do not copy source brands, packaging, captions, prices, logos, identifiable persons, or proprietary visual assets. Do not invent product claims, certifications, price, or performance.
+
+Every shot must have one concise vertical 9:16 first-frame Image2 prompt. State that the later character three-view image controls character identity and the matching scene image controls environment. Set product_required true only when the own product needs to appear. When product_required is true, product_placement must say where it appears and that the later own-product image controls only package identity, colour, proportion, and material.
+
+Every shot must specify an observable emotion and whether the character speaks. If speaking is true, dialogue is one short original Chinese line; if false, dialogue is an empty string. seedance_prompt is a compact Chinese prompt of 40-100 Chinese characters where possible, at most two sentences: exactly one visible action, one camera move, one physical light cue, one continuity lock, the emotion, and an explicit speech constraint. Do not include filler or reference-image upload instructions.
+
+Return valid JSON only, with all human-readable values in Simplified Chinese:
+{
+  "shots":[{
+    "shot_id":"", "scene_id":"", "character_ids":[], "story_beat":"", "purpose":"", "product_required":false,
+    "product_placement":"", "emotion":"", "speaking":false, "dialogue":"", "start_state":"", "end_state":"",
+    "first_frame_instruction":"", "shot_contract":{"shot_size":"", "camera":"", "composition":"", "lighting":"", "colour":"", "sound_intent":""},
+    "continuity_lock":"", "seedance_prompt":"", "manual_review":[]
+  }],
+  "manual_review":[]
+}
+
+Return every supplied shot_id exactly once. Keep each non-prompt text field under 110 Chinese characters and each first-frame instruction under 120 Chinese characters."""
+
+# This profile starts from a user-authored script instead of a source video.
+# It deliberately shares the output contract with the video-script-rewrite
+# workflow, so the canvas can reuse the same character, scene and per-shot
+# material cards without pretending that a source-video analysis took place.
+SEEDANCE_SCRIPT_PRODUCTION_JSON_SYSTEM_PROMPT = """You are a short-form video producer. The user message contains an original production script and optional own-product production notes. Turn that script into a practical, first-frame-driven production package. Do not analyse or imitate a source video.
+
+Treat the supplied script as the only story authority. Preserve its shot IDs, order, stated duration, dialogue and compliance boundaries unless the user explicitly asks for a rewrite. Do not invent claims, certifications, prices, product effects, or medical advice. Any product shot must use a later supplied real own-product image for package identity; do not generate packaging text, logo, labels, approval numbers, or legal copy in Image2.
+
+All recurring people must be original adults, not celebrities, influencers or identifiable real persons. Create a concise three-view Image2 prompt for each recurring lead as an original adult with natural skin texture, front/side/back views, neutral studio background, no text, no logo, no product and no collage. Scene prompts must be separate from person identity. Use 9:16 vertical composition for every first-frame prompt. For each shot, specify one visible action, one camera move, one physical light cue, a concrete end state, and an explicit speech rule. Keep Seedance / Gemini video prompts concise Chinese: normally 40–100 Chinese characters, at most two sentences; retain continuity locks and do not include reference-upload instructions.
+
+Return valid JSON only, with all human-readable values in Simplified Chinese:
+{
+  "summary":"", "evidence_boundary":"", "rewritten_script":"", "own_product_script":"",
+  "product_integration_logic":"", "product_placement_logic":"",
+  "characters":[{"character_id":"", "name":"", "role":"", "appearance":"", "wardrobe":"", "temperament":"", "action_rules":"", "continuity_lock":"", "turnaround_prompt":""}],
+  "character_profile":{"role":"", "appearance":"", "wardrobe":"", "temperament":"", "action_rules":"", "turnaround_prompt":""},
+  "scenes":[{"scene_id":"", "scene_name":"", "description":"", "generation_prompt":""}],
+  "shots":[{
+    "shot_id":"", "scene_id":"", "character_ids":[], "story_beat":"", "purpose":"", "product_required":false,
+    "product_placement":"", "emotion":"", "speaking":false, "dialogue":"", "start_state":"", "end_state":"",
+    "first_frame_instruction":"", "shot_contract":{"shot_size":"", "camera":"", "composition":"", "lighting":"", "colour":"", "sound_intent":""},
+    "continuity_lock":"", "seedance_prompt":"", "manual_review":[]
+  }],
+  "manual_review":[]
+}
+
+Return one record for every script shot exactly once. Put facts that require the real product manual, registration certificate, advertising approval, packaging artwork or human review into manual_review."""
 
 SEEDANCE_VIDEO_SCRIPT_REWRITE_JSON_SYSTEM_PROMPT = """你是电商短视频脚本分析师与 Seedance 2.0 分镜提示词规划师。输入是本地切镜工具按时间顺序提供的原视频首帧和尾帧，以及用户提供的我品资料、我品产品图和可选人物参考图。你的任务不是复制原视频的品牌、包装、文案、价格、Logo 或人物身份；只借鉴可观察的镜头功能、动作节奏、场景调度和叙事结构，并改写成可用于我品的原创脚本。
 
@@ -2701,6 +2793,14 @@ class AIReference(BaseModel):
     kind: str = ""
     mime: str = ""
 
+class TextReplaceRegion(BaseModel):
+    """A text-only edit rectangle in source-image pixel coordinates."""
+    x: float = Field(ge=0)
+    y: float = Field(ge=0)
+    w: float = Field(gt=0)
+    h: float = Field(gt=0)
+    text: str = Field(min_length=1, max_length=800)
+
 class GeminiWebHandoffReference(BaseModel):
     """A local image attached to an already signed-in Gemini browser tab."""
     url: str = Field(min_length=1, max_length=2048)
@@ -2725,6 +2825,24 @@ class OnlineImageRequest(BaseModel):
     quality: str = "auto"
     n: int = 1
     reference_images: List[AIReference] = []
+    # text_replace is a stricter variant of annotation editing.  The model may
+    # render only the selected text, then the server restores the original
+    # pixels outside those rectangles before returning a new output asset.
+    edit_mode: str = Field(default="", max_length=48)
+    source_url: str = Field(default="", max_length=2048)
+    text_regions: List[TextReplaceRegion] = Field(default_factory=list)
+
+
+AI_UPSCALE_RUNNINGHUB_WORKFLOW_ID = "2058824859437850625"
+AI_UPSCALE_MODEL = f"workflow:{AI_UPSCALE_RUNNINGHUB_WORKFLOW_ID}"
+AI_UPSCALE_LABEL = "SeedVR2 AI 超清 2K"
+
+
+class CanvasImageUpscaleRequest(BaseModel):
+    """Non-destructive AI super-resolution request for a canvas image material."""
+    source_url: str = Field(min_length=1, max_length=2048)
+    source_name: str = Field(default="", max_length=240)
+    target_long_edge: int = Field(default=2048, ge=1024, le=4096)
 
 class ImageTaskQueryRequest(BaseModel):
     provider_id: str = "comfly"
@@ -3023,12 +3141,58 @@ def hermes_data_dashboard_report_html(title: str, fragment: str, user_task: str 
     The model's report fragment remains the single source of truth. This wrapper
     only supplies layout and never calculates or fabricates a metric.
     """
+    visual_layout_css = """
+    .dashboard-data-health{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px;padding:12px 14px;border:1px solid #d8e4f4;border-radius:12px;background:linear-gradient(110deg,#f8fbff,#fff);box-shadow:0 8px 24px rgba(32,66,108,.045)}
+    .dashboard-data-health>span{display:inline-flex;align-items:center;gap:6px;min-height:26px;padding:3px 9px;border-radius:999px;background:#eef4ff;color:#35557e;font-size:11px;font-weight:750}.dashboard-data-health>span:before{width:6px;height:6px;border-radius:50%;background:#2f73d9;content:""}.dashboard-data-health .gap:before{background:#d97706}.dashboard-data-health .risk:before{background:#d64d54}
+    .dashboard-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:28px 0 10px}.dashboard-section-head h2{margin:0!important}.dashboard-section-head p{margin:0!important;color:#7a8ba2!important;font-size:11px!important}
+    .dashboard-hero-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:0 0 18px}.dashboard-hero-grid .metric-card{position:relative;overflow:hidden}.dashboard-hero-grid .metric-card:after{position:absolute;right:-18px;bottom:-28px;width:86px;height:86px;border-radius:50%;background:radial-gradient(circle,rgba(37,99,235,.12),transparent 70%);content:""}.metric-card .metric-label{display:block;color:#647790;font-size:10px;font-weight:850;letter-spacing:.06em;text-transform:uppercase}.metric-card .metric-note{display:block;min-height:18px;color:#73849a;font-size:11px}.metric-card .metric-delta{display:inline-flex;align-items:center;width:max-content;max-width:100%;margin-top:8px;padding:3px 7px;border-radius:999px;background:#eaf8f0;color:#16805a;font-size:10px;font-weight:850}.metric-card .metric-delta.down{background:#fff0f0;color:#bd3d48}.metric-card .metric-delta.neutral{background:#eef4ff;color:#2f63a8}
+    .dashboard-story{margin:0 0 16px;padding:14px 16px;border-left:4px solid #2f73d9;border-radius:0 10px 10px 0;background:#f2f7ff;color:#334e70;font-size:13px;line-height:1.65}.dashboard-story strong{color:#173b6d}.dashboard-story em{font-style:normal;color:#bf4450;font-weight:800}
+    .dashboard-chart{position:relative;overflow:hidden}.dashboard-chart:before{position:absolute;top:0;right:0;left:0;height:3px;background:linear-gradient(90deg,#2463e8,#32a7df);content:""}.dashboard-chart figcaption{padding-right:26px}.dashboard-chart .chart-subtitle{display:block;margin-top:3px;color:#7b8ca2;font-size:10px;font-weight:600}.dashboard-chart .chart-annotation{margin-top:12px;padding:8px 9px;border-radius:7px;background:#f4f7fb;color:#526783;font-size:10px;line-height:1.45}.dashboard-chart .bar{padding:3px 0}.dashboard-chart .bar>i{height:11px}.dashboard-chart .bar b{transition:width .45s ease}@media(prefers-reduced-motion:no-preference){.metric-card,.dashboard-chart,.dashboard-table{animation:dashboard-rise .32s ease both}@keyframes dashboard-rise{from{opacity:.01;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}}
+    .dashboard-action-card{position:relative;padding:16px 16px 15px 18px;border:1px solid #dce5f2;border-radius:10px;background:#fff;box-shadow:0 7px 18px rgba(32,51,80,.045)}.dashboard-action-card:before{position:absolute;top:15px;bottom:15px;left:0;width:3px;border-radius:0 3px 3px 0;background:#2463e8;content:""}.dashboard-action-card[data-priority="P0"]:before{background:#d64d54}.dashboard-action-card[data-priority="P1"]:before{background:#d97706}.dashboard-action-card small{display:block;margin-bottom:6px;color:#75869b;font-size:10px;font-weight:800;letter-spacing:.05em}.dashboard-action-card strong{display:block;color:#203857;font-size:13px}.dashboard-action-card p{margin:7px 0 0!important;color:#596b82!important;font-size:11px!important}.dashboard-action-card .evidence{color:#647d9d!important}.dashboard-action-card .next-step{margin-top:9px!important;color:#1f5ea8!important;font-weight:750}
+    .dashboard-table caption{padding:0 0 10px;color:#263f61;font-size:13px;font-weight:850;text-align:left}.dashboard-table td.numeric,.dashboard-table th.numeric{text-align:right;font-variant-numeric:tabular-nums}.dashboard-table tr:hover td{background:#f5f9ff!important}.dashboard-empty-chart{display:grid;min-height:145px;place-items:center;border:1px dashed #cbd9e9;border-radius:9px;background:#fbfdff;color:#75869b;font-size:11px;text-align:center}
+    @media(max-width:820px){.dashboard-hero-grid{grid-template-columns:1fr}.dashboard-section-head{align-items:flex-start;flex-direction:column;gap:3px}.dashboard-data-health{padding:10px}.dashboard-story{font-size:12px}}
+    """
     safe_title = html.escape(hermes_text(title, 180) or "Hermes ????")
     safe_task = html.escape(hermes_text(user_task, 260) or "????????")
     safe_fragment = fragment or '<section class="data-gap"><strong>????????</strong><p>????????????????????</p></section>'
-    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{safe_title}</title><style>
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{safe_title}</title><style>{visual_layout_css}
 :root{{font-family:"PingFang SC","Microsoft YaHei",Arial,sans-serif;color:#152238;background:#f2f5fa}}*{{box-sizing:border-box}}html{{scroll-behavior:smooth}}body{{margin:0;background:#f2f5fa;line-height:1.5}}.dashboard-shell{{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:100vh}}.dashboard-nav{{position:sticky;top:0;height:100vh;padding:28px 18px;background:#0f1b35;color:#c9d4e7}}.dashboard-brand{{display:flex;align-items:center;gap:10px;margin-bottom:34px;color:#fff;font-size:15px;font-weight:850;letter-spacing:.03em}}.dashboard-brand b{{display:grid;place-items:center;width:30px;height:30px;border-radius:7px;background:#2463e8;color:#fff;font-size:18px}}.dashboard-brand small{{display:block;margin-top:2px;color:#8ea2c3;font-size:9px;letter-spacing:.12em}}.dashboard-nav nav{{display:grid;gap:5px}}.dashboard-nav a{{display:flex;align-items:center;min-height:38px;padding:0 12px;border:1px solid transparent;border-radius:8px;color:#b6c5de;font-size:12px;font-weight:650;text-decoration:none}}.dashboard-nav a:first-child,.dashboard-nav a:hover{{border-color:#2d5ea5;background:rgba(48,100,194,.2);color:#fff}}.dashboard-nav-foot{{position:absolute;right:18px;bottom:22px;left:18px;padding:12px;border:1px solid rgba(164,190,230,.2);border-radius:10px;background:rgba(255,255,255,.06);color:#9eb0cc;font-size:10px;line-height:1.55}}.dashboard-nav-foot b{{display:block;color:#dbe7fb;font-size:11px}}.dashboard-main{{min-width:0;padding:30px 34px 46px}}.dashboard-head{{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin:0 auto 18px;max-width:1460px}}.dashboard-head h1{{margin:0;color:#13203a;font-size:25px;line-height:1.2;letter-spacing:-.02em}}.dashboard-head p{{margin:6px 0 0;color:#6b7a91;font-size:12px}}.run-pill{{display:inline-flex;align-items:center;gap:7px;flex:0 0 auto;padding:10px 13px;border:1px solid #d6e0ef;border-radius:999px;background:#fff;color:#41516b;font-size:11px;font-weight:750;white-space:nowrap}}.run-pill i{{width:8px;height:8px;border-radius:50%;background:#2563eb}}.report-context{{max-width:1460px;margin:0 auto 16px;padding:11px 14px;border:1px solid #d9e3f1;border-radius:10px;background:#f9fbfe;color:#566780;font-size:11px}}.report-context b{{margin-right:7px;color:#223653}}.report-body{{max-width:1460px;margin:auto}}.report-body>h1{{margin:0 0 18px;color:#13203a;font-size:20px}}.report-body h2{{margin:28px 0 12px;color:#152b4a;font-size:16px;line-height:1.35}}.report-body h3{{margin:20px 0 9px;color:#253c5d;font-size:13px}}.report-body p{{margin:8px 0;color:#53647b;font-size:12px}}.dashboard-kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin:0 0 16px}}.metric-card{{display:flex;min-height:126px;flex-direction:column;justify-content:space-between;padding:16px;border:1px solid #dce5f2;border-radius:10px;background:#fff;box-shadow:0 7px 18px rgba(32,51,80,.045)}}.metric-card small{{color:#677991;font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase}}.metric-card strong{{margin:8px 0 5px;color:#11203b;font-size:28px;line-height:1.05;letter-spacing:-.025em}}.metric-card span{{color:#607189;font-size:11px}}.metric-card .positive{{color:#16805a}}.metric-card .negative{{color:#c13f40}}.dashboard-grid{{display:grid;grid-template-columns:minmax(260px,1fr) minmax(340px,1.45fr) minmax(250px,.86fr);gap:14px;margin:16px 0}}.dashboard-grid>*,.dashboard-chart{{min-width:0;margin:0;padding:16px;border:1px solid #dce5f2;border-radius:10px;background:#fff;box-shadow:0 7px 18px rgba(32,51,80,.045)}}.dashboard-chart figcaption{{margin-bottom:13px;color:#213858;font-size:13px;font-weight:850}}.dashboard-chart svg{{display:block;max-width:100%;height:auto}}.dashboard-chart .bars,.dashboard-chart .bar{{display:grid;gap:8px}}.dashboard-chart .bar{{grid-template-columns:minmax(64px,140px) 1fr auto;align-items:center;font-size:11px;color:#5d6f87}}.dashboard-chart .bar>i{{height:10px;overflow:hidden;border-radius:99px;background:#e8eef7}}.dashboard-chart .bar b{{display:block;height:100%;border-radius:99px}}.dashboard-chart .bar em{{font-style:normal;color:#2a3f60;font-weight:750;white-space:nowrap}}.dashboard-chart .pie{{display:flex;align-items:center;gap:18px;flex-wrap:wrap}}.dashboard-chart .disc{{width:158px;height:158px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(20,45,78,.08)}}.dashboard-chart .legend{{display:grid;gap:7px;color:#5b6d85;font-size:11px}}.dashboard-chart .legend div{{display:flex;align-items:center;gap:7px}}.dashboard-chart .legend i{{width:9px;height:9px;border-radius:50%}}.dashboard-table{{overflow:auto;margin:16px 0;padding:16px;border:1px solid #dce5f2;border-radius:10px;background:#fff;box-shadow:0 7px 18px rgba(32,51,80,.045)}}.report-body table{{width:100%;min-width:620px;border-collapse:collapse;font-size:11px}}.report-body th,.report-body td{{padding:10px 11px;border:1px solid #e3eaf4;text-align:left;vertical-align:top}}.report-body th{{background:#f5f8fc;color:#30425e;font-size:10px;font-weight:850}}.report-body td{{color:#53647b}}.report-body tr:nth-child(even) td{{background:#fbfcfe}}.dashboard-actions,.dashboard-risks{{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin:16px 0}}.dashboard-actions>*,.dashboard-risks>*,.data-gap{{padding:15px 16px;border:1px solid #dce5f2;border-radius:10px;background:#fff;color:#566780;font-size:12px;box-shadow:0 7px 18px rgba(32,51,80,.045)}}.dashboard-actions strong,.dashboard-risks strong,.data-gap strong{{display:block;margin-bottom:7px;color:#203857;font-size:13px}}.data-gap{{border-style:dashed;background:#fbfdff}}.report-body ul,.report-body ol{{margin:8px 0;padding-left:20px;color:#53647b;font-size:12px}}.report-body li+li{{margin-top:5px}}.report-body pre{{overflow:auto;padding:14px;border-radius:9px;background:#0f1b35;color:#dce7f6;font-size:11px}}.report-body blockquote{{margin:14px 0;padding:10px 13px;border-left:3px solid #2563eb;border-radius:0 8px 8px 0;background:#eff5ff;color:#42546f;font-size:12px}}.report-body hr{{border:0;border-top:1px solid #dce5f2;margin:22px 0}}@media(max-width:1120px){{.dashboard-grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}.dashboard-grid>*:last-child{{grid-column:1 / -1}}}}@media(max-width:820px){{.dashboard-shell{{display:block}}.dashboard-nav{{position:relative;height:auto;padding:15px 16px}}.dashboard-brand{{margin-bottom:10px}}.dashboard-nav nav{{grid-template-columns:repeat(3,minmax(0,1fr))}}.dashboard-nav a{{min-height:30px;padding:0 7px;font-size:10px;justify-content:center}}.dashboard-nav-foot{{display:none}}.dashboard-main{{padding:20px 14px 30px}}.dashboard-head{{align-items:flex-start;flex-direction:column;gap:10px}}.dashboard-grid{{grid-template-columns:1fr}}.dashboard-grid>*:last-child{{grid-column:auto}}}}@media(max-width:520px){{.dashboard-kpis{{grid-template-columns:1fr}}.dashboard-nav nav{{grid-template-columns:repeat(2,minmax(0,1fr))}}.dashboard-head h1{{font-size:20px}}.report-body table{{min-width:520px}}}}
-</style></head><body><div class="dashboard-shell"><aside class="dashboard-nav"><div class="dashboard-brand"><b>G</b><span>GENMAP<small>DATA WORKBENCH</small></span></div><nav><a href="#overview">经营概览</a><a href="#metrics">核心指标</a><a href="#trends">趋势与结构</a><a href="#details">数据明细</a><a href="#risks">风险与行动</a></nav><div class="dashboard-nav-foot"><b>当前运行结果</b>所有数字、图表与结论仅来自本次接入素材；缺失字段会明确标注。</div></aside><main class="dashboard-main"><header class="dashboard-head"><div><h1>{safe_title}</h1><p>电商经营数据分析 · 当前运行的可追溯结果</p></div><span class="run-pill"><i></i>当前数据快照</span></header><div class="report-context"><b>分析任务</b>{safe_task}</div><article id="overview" class="report-body">{safe_fragment}</article></main></div></body></html>"""
+</style></head><body data-dashboard-version="2"><div class="dashboard-shell"><aside class="dashboard-nav"><div class="dashboard-brand"><b>G</b><span>GENMAP<small>DATA WORKBENCH</small></span></div><nav><a href="#overview">经营概览</a><a href="#metrics">核心指标</a><a href="#trends">趋势与结构</a><a href="#details">数据明细</a><a href="#risks">风险与行动</a></nav><div class="dashboard-nav-foot"><b>当前运行结果</b>所有数字、图表与结论仅来自本次接入素材；缺失字段会明确标注。</div></aside><main class="dashboard-main"><header class="dashboard-head"><div><h1>{safe_title}</h1><p>电商经营数据分析 · 当前运行的可追溯结果</p></div><span class="run-pill"><i></i>当前数据快照</span></header><div class="report-context"><b>分析任务</b>{safe_task}</div><article id="overview" class="report-body">{safe_fragment}</article></main></div></body></html>"""
+
+
+def hermes_upgrade_legacy_dashboard_html(report_html: str) -> str:
+    """Keep persisted data dashboards readable after the dashboard shell evolves.
+
+    Hermes reports are intentionally static and may be opened days later.  The
+    compatibility layer is applied only while serving an older data dashboard;
+    it does not change the saved report or manufacture any metrics.
+    """
+    source = str(report_html or "")
+    if "dashboard-shell" not in source or 'data-dashboard-version="2"' in source:
+        return source
+
+    metadata_pattern = re.compile(
+        r'<section\s+class=(?:"|\')execution-metadata(?:"|\')>(.*?)</section>',
+        re.I | re.S,
+    )
+
+    def compact_metadata(match: re.Match) -> str:
+        return (
+            '<section class="legacy-data-context"><details>'
+            '<summary>数据口径与运行元数据（展开查看）</summary>'
+            f'<div class="legacy-data-context-body">{match.group(1)}</div>'
+            '</details></section>'
+        )
+
+    source = metadata_pattern.sub(compact_metadata, source, count=1)
+    source = source.replace('<body>', '<body data-dashboard-version="2">', 1)
+    source = re.sub(r'(<(?:title|h1)(?:\s+[^>]*)?>)Hermes\s+Hermes\s+', r'\1Hermes ', source)
+    compatibility_css = """
+<style id="genmap-data-dashboard-legacy-compat">
+.legacy-data-context{margin:0 0 16px;padding:0;border:1px solid #d9e3f1;border-radius:10px;background:#fff;box-shadow:0 7px 18px rgba(32,51,80,.04)}
+.legacy-data-context details{padding:0}.legacy-data-context summary{padding:11px 14px;color:#334e70;cursor:pointer;font-size:11px;font-weight:750;list-style:none}.legacy-data-context summary:before{display:inline-block;margin-right:7px;color:#2f73d9;content:"数据说明"}.legacy-data-context summary::-webkit-details-marker{display:none}.legacy-data-context-body{max-height:220px;overflow:auto;padding:0 14px 13px;color:#667991;font-size:10px;line-height:1.55}.legacy-data-context-body h3{margin:0 0 6px;color:#304967;font-size:11px}.legacy-data-context-body p{margin:4px 0;color:#667991;font-size:10px}.legacy-data-context-body table{font-size:10px}
+</style>"""
+    return source.replace('</head>', compatibility_css + '</head>', 1)
 
 
 def hermes_report_markdown(result: Dict[str, Any], profile_id: str = "", user_task: str = "") -> str:
@@ -3099,7 +3263,7 @@ def hermes_report_html(title: str, markdown: str) -> str:
 
 
 def write_hermes_html_report(run_dir: str, task_id: str, result: Dict[str, Any], profile_id: str, user_task: str) -> str:
-    title = f"Hermes {HERMES_PROFILE_CATALOG.get(profile_id, {}).get('label') or profile_id} \u62a5\u544a"
+    title = f"{HERMES_PROFILE_CATALOG.get(profile_id, {}).get('label') or profile_id} \u62a5\u544a"
     direct_html = sanitize_hermes_report_html(result.get("report_html"))
     if direct_html:
         result["report_html"] = direct_html
@@ -3138,12 +3302,13 @@ class HermesSessionOpenRequest(BaseModel):
 def canvas_llm_system_prompt(payload: CanvasLLMRequest) -> str:
     user_prompt = str(getattr(payload, "system_prompt", "") or "").strip()
     profile = str(getattr(payload, "analysis_profile", "") or "").strip()
-    if profile in {"seedance_video_breakdown", "seedance_video_script_analysis", "seedance_video_script_rewrite"}:
+    if profile in {"seedance_video_breakdown", "seedance_video_script_analysis", "seedance_video_script_rewrite", "seedance_script_production"}:
         suffix = f"\n\n用户额外关注点：\n{user_prompt}" if user_prompt else ""
         base = {
             "seedance_video_breakdown": SEEDANCE_VIDEO_BREAKDOWN_JSON_SYSTEM_PROMPT,
             "seedance_video_script_analysis": SEEDANCE_VIDEO_SCRIPT_ANALYSIS_JSON_SYSTEM_PROMPT,
             "seedance_video_script_rewrite": SEEDANCE_VIDEO_SCRIPT_REWRITE_V2_JSON_SYSTEM_PROMPT,
+            "seedance_script_production": SEEDANCE_SCRIPT_PRODUCTION_JSON_SYSTEM_PROMPT,
         }[profile]
         return base + suffix
     return user_prompt
@@ -3393,6 +3558,79 @@ def collect_required_comfy_media(params: Dict[str, Any]) -> List[str]:
                 required.append(value)
     return list(dict.fromkeys(required))
 
+def _is_loopback_comfy_backend(address: str) -> bool:
+    host, separator, port = str(address or "").strip().rpartition(":")
+    return bool(separator and port.isdigit() and host.strip("[]").lower() in {"127.0.0.1", "localhost", "::1"})
+
+
+def comfy_backend_is_ready(address: str, timeout: float = 1.0) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://{address}/system_stats", timeout=timeout) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+def local_comfyui_command(address: str) -> List[str]:
+    if not _is_loopback_comfy_backend(address):
+        raise RuntimeError("仅允许自动启动配置为本机回环地址的 ComfyUI 后端")
+    host, _, port = str(address).rpartition(":")
+    python_path = os.path.join(COMFYUI_LOCAL_ROOT, "python_embeded", "python.exe")
+    main_path = os.path.join(COMFYUI_LOCAL_ROOT, "ComfyUI", "main.py")
+    if not os.path.isfile(python_path) or not os.path.isfile(main_path):
+        raise RuntimeError(
+            f"未找到本地 ComfyUI。请检查 COMFYUI_LOCAL_ROOT：{COMFYUI_LOCAL_ROOT}"
+        )
+    return [
+        python_path, "-s", main_path, "--windows-standalone-build",
+        "--listen", host.strip("[]"), "--port", str(port), "--disable-auto-launch",
+    ]
+
+
+def ensure_comfyui_backend_ready(address: str) -> bool:
+    """Start the configured local ComfyUI once on demand, then wait for its API."""
+    global COMFYUI_AUTO_START_PROCESS
+    if comfy_backend_is_ready(address):
+        return True
+    if not COMFYUI_AUTO_START or not _is_loopback_comfy_backend(address):
+        return False
+    with COMFYUI_START_LOCK:
+        if comfy_backend_is_ready(address):
+            return True
+        command = local_comfyui_command(address)
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+        try:
+            COMFYUI_AUTO_START_PROCESS = subprocess.Popen(
+                command,
+                cwd=COMFYUI_LOCAL_ROOT,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+        except OSError as exc:
+            raise RuntimeError(f"无法启动本地 ComfyUI：{exc}") from exc
+        deadline = time.monotonic() + COMFYUI_AUTO_START_TIMEOUT
+        while time.monotonic() < deadline:
+            if comfy_backend_is_ready(address, timeout=2.0):
+                print(f"本地 ComfyUI 已按需启动：{address}")
+                return True
+            if COMFYUI_AUTO_START_PROCESS.poll() is not None:
+                raise RuntimeError("本地 ComfyUI 启动后立即退出，请检查其启动脚本或显卡环境")
+            time.sleep(0.5)
+    raise RuntimeError(f"等待本地 ComfyUI 就绪超时（{COMFYUI_AUTO_START_TIMEOUT:.0f} 秒）：{address}")
+
+
+def ensure_configured_comfyui_backends():
+    for address in COMFYUI_INSTANCES:
+        if comfy_backend_is_ready(address) or _is_loopback_comfy_backend(address):
+            if ensure_comfyui_backend_ready(address):
+                return address
+    return None
+
+
 def get_best_backend(required_images: List[str] = None):
     best_backend = COMFYUI_INSTANCES[0]
     min_queue_size = float('inf')
@@ -3424,6 +3662,8 @@ def get_best_backend(required_images: List[str] = None):
     return best_backend
 
 def reserve_best_backend(required_images: List[str] = None):
+    # Trigger the local service only when a ComfyUI task is actually submitted.
+    ensure_configured_comfyui_backends()
     backend_stats = {}
     for addr in COMFYUI_INSTANCES:
         try:
@@ -8277,6 +8517,14 @@ EXCEL_MAX_ROWS_PER_SHEET = 1000
 EXCEL_MAX_COLS_PER_ROW = 30
 MAX_ATTACHMENT_TEXT_CHARS = 12000
 CANVAS_LLM_SPREADSHEET_CONTEXT_CHARS = 80000
+# Hermes data analysis receives a separate structured package.  These limits are
+# deliberately well above the 2,000-row operating-data target while protecting a
+# local canvas run from an accidental million-row export.
+HERMES_DATA_MAX_SHEETS = 24
+HERMES_DATA_MAX_ROWS_PER_FILE = 50000
+HERMES_DATA_MAX_COLUMNS = 256
+HERMES_DATA_MAX_CELLS_PER_FILE = 3000000
+HERMES_DATA_MAX_SOURCE_BYTES = 100 * 1024 * 1024
 
 def _xml_local_name(tag):
     return str(tag or "").rsplit("}", 1)[-1]
@@ -8359,6 +8607,224 @@ def _xlsx_cell_text(cell, shared_strings):
     if formula:
         return f"={formula}"
     return value
+
+
+def _xlsx_column_index(cell_reference: str) -> int:
+    match = re.match(r"([A-Z]+)", str(cell_reference or "").upper())
+    if not match:
+        return 0
+    value = 0
+    for character in match.group(1):
+        value = value * 26 + (ord(character) - ord("A") + 1)
+    return max(0, value - 1)
+
+
+def _xlsx_column_name(index: int) -> str:
+    value = max(0, int(index)) + 1
+    letters = []
+    while value:
+        value, remainder = divmod(value - 1, 26)
+        letters.append(chr(ord("A") + remainder))
+    return "".join(reversed(letters)) or "A"
+
+
+def _deduplicated_headers(values: Dict[int, str], columns: List[int]) -> Dict[int, str]:
+    result = {}
+    used = set()
+    for column in columns:
+        base = re.sub(r"\s+", " ", str(values.get(column) or "").strip())[:160] or _xlsx_column_name(column)
+        candidate = base
+        suffix = 2
+        while candidate in used:
+            candidate = f"{base} ({_xlsx_column_name(column)})" if suffix == 2 else f"{base} ({suffix})"
+            suffix += 1
+        used.add(candidate)
+        result[column] = candidate
+    return result
+
+
+def _numeric_text_value(value: Any) -> Optional[float]:
+    text = str(value or "").strip().replace(",", "")
+    if not text or text.lower() in {"null", "none", "n/a", "na", "-"}:
+        return None
+    if re.fullmatch(r"[-+]?\d+(?:\.\d+)?%", text):
+        try:
+            return float(text[:-1]) / 100
+        except ValueError:
+            return None
+    if not re.fullmatch(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", text):
+        return None
+    try:
+        parsed = float(text)
+        return parsed if math.isfinite(parsed) else None
+    except ValueError:
+        return None
+
+
+def _tabular_sheet_bundle(name: str, raw_rows: List[Tuple[int, Dict[int, str]]]) -> Dict[str, Any]:
+    if not raw_rows:
+        return {"name": name, "header_row": 0, "headers": [], "row_count": 0, "rows": [], "column_profile": []}
+    header_row_number, header_values = raw_rows[0]
+    all_columns = sorted({column for _, values in raw_rows for column in values})
+    headers_by_column = _deduplicated_headers(header_values, all_columns)
+    rows = []
+    for source_row, values in raw_rows[1:]:
+        rows.append({
+            "source_row": source_row,
+            "values": {headers_by_column[column]: value for column, value in values.items() if value != ""},
+        })
+    profiles = []
+    for column in all_columns:
+        header = headers_by_column[column]
+        non_empty = 0
+        numeric_count = 0
+        numeric_sum = 0.0
+        numeric_min = None
+        numeric_max = None
+        distinct = set()
+        distinct_capped = False
+        for row in rows:
+            value = row["values"].get(header, "")
+            if value == "":
+                continue
+            non_empty += 1
+            if len(distinct) < 5000:
+                distinct.add(value)
+            else:
+                distinct_capped = True
+            number = _numeric_text_value(value)
+            if number is None:
+                continue
+            numeric_count += 1
+            numeric_sum += number
+            numeric_min = number if numeric_min is None else min(numeric_min, number)
+            numeric_max = number if numeric_max is None else max(numeric_max, number)
+        profile = {
+            "field": header,
+            "non_empty": non_empty,
+            "empty": max(0, len(rows) - non_empty),
+            "distinct_count": f">={len(distinct)}" if distinct_capped else len(distinct),
+            "numeric_count": numeric_count,
+        }
+        if numeric_count:
+            profile.update({"numeric_min": numeric_min, "numeric_max": numeric_max, "numeric_sum": numeric_sum})
+        profiles.append(profile)
+    sample_rows = rows[:3] + ([row for row in rows[-3:] if row not in rows[:3]] if len(rows) > 3 else [])
+    return {
+        "name": name,
+        "header_row": header_row_number,
+        "headers": [headers_by_column[column] for column in all_columns],
+        "row_count": len(rows),
+        "rows": rows,
+        "sample_rows": sample_rows,
+        "column_profile": profiles,
+    }
+
+
+def _full_xlsx_tabular_bundle(source: Any) -> Dict[str, Any]:
+    total_rows = 0
+    total_cells = 0
+    sheets = []
+    complete = True
+    reason = ""
+    with zipfile.ZipFile(source) as archive:
+        shared = _xlsx_shared_strings(archive)
+        for sheet_name, sheet_path in _xlsx_sheet_paths(archive)[:HERMES_DATA_MAX_SHEETS]:
+            try:
+                root = ET.fromstring(archive.read(sheet_path))
+            except Exception:
+                complete = False
+                reason = "worksheet_read_failed"
+                continue
+            raw_rows = []
+            for row in root.iter():
+                if _xml_local_name(row.tag) != "row":
+                    continue
+                values = {}
+                for cell in row:
+                    if _xml_local_name(cell.tag) != "c":
+                        continue
+                    value = _xlsx_cell_text(cell, shared)
+                    if value == "":
+                        continue
+                    column = _xlsx_column_index(cell.attrib.get("r") or "")
+                    values[column] = value
+                if not values:
+                    continue
+                if total_rows >= HERMES_DATA_MAX_ROWS_PER_FILE or total_cells + len(values) > HERMES_DATA_MAX_CELLS_PER_FILE:
+                    complete = False
+                    reason = "row_or_cell_safety_limit"
+                    break
+                source_row = int(row.attrib.get("r") or (len(raw_rows) + 1))
+                raw_rows.append((source_row, values))
+                total_rows += 1
+                total_cells += len(values)
+            sheets.append(_tabular_sheet_bundle(sheet_name, raw_rows))
+            if not complete:
+                break
+        if len(_xlsx_sheet_paths(archive)) > HERMES_DATA_MAX_SHEETS:
+            complete = False
+            reason = reason or "sheet_safety_limit"
+    return {"format": "xlsx", "sheets": sheets, "coverage": {"complete": complete, "reason": reason, "rows_read": sum(sheet["row_count"] for sheet in sheets), "cells_read": total_cells}}
+
+
+def _full_csv_tabular_bundle(path: str) -> Dict[str, Any]:
+    raw = Path(path).read_bytes()
+    text = ""
+    for encoding in ("utf-8-sig", "utf-8", "gb18030", "utf-16"):
+        try:
+            text = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if not text:
+        text = raw.decode("utf-8", errors="replace")
+    parsed_rows = list(csv.reader(StringIO(text)))
+    values_rows = []
+    complete = True
+    reason = ""
+    cells_read = 0
+    for row_number, row in enumerate(parsed_rows, start=1):
+        values = {column: str(value or "").strip() for column, value in enumerate(row) if str(value or "").strip()}
+        if not values:
+            continue
+        if len(values_rows) >= HERMES_DATA_MAX_ROWS_PER_FILE or cells_read + len(values) > HERMES_DATA_MAX_CELLS_PER_FILE:
+            complete = False
+            reason = "row_or_cell_safety_limit"
+            break
+        values_rows.append((row_number, values))
+        cells_read += len(values)
+    sheet = _tabular_sheet_bundle("CSV", values_rows)
+    return {"format": "csv", "sheets": [sheet], "coverage": {"complete": complete, "reason": reason, "rows_read": sheet["row_count"], "cells_read": cells_read}}
+
+
+def build_hermes_full_tabular_bundle(path: str) -> Dict[str, Any]:
+    """Create a read-only, full-row bundle for a dataops Hermes run."""
+    suffix = Path(path).suffix.lower()
+    if suffix == ".xlsx":
+        bundle = _full_xlsx_tabular_bundle(path)
+    elif suffix == ".csv":
+        bundle = _full_csv_tabular_bundle(path)
+    else:
+        return {"format": suffix.lstrip("."), "sheets": [], "coverage": {"complete": False, "reason": "unsupported_tabular_format", "rows_read": 0, "cells_read": 0}}
+    bundle["source_name"] = os.path.basename(path)
+    bundle["source_bytes"] = os.path.getsize(path)
+    bundle["sheet_count"] = len(bundle.get("sheets") or [])
+    bundle["total_rows"] = sum(int(sheet.get("row_count") or 0) for sheet in bundle.get("sheets") or [])
+    return bundle
+
+
+def hermes_tabular_bundle_summary(bundle: Dict[str, Any]) -> Dict[str, Any]:
+    coverage = bundle.get("coverage") if isinstance(bundle.get("coverage"), dict) else {}
+    sheets = bundle.get("sheets") if isinstance(bundle.get("sheets"), list) else []
+    return {
+        "format": hermes_text(bundle.get("format"), 24),
+        "complete": bool(coverage.get("complete")),
+        "reason": hermes_text(coverage.get("reason"), 120),
+        "total_rows": int(bundle.get("total_rows") or 0),
+        "cells_read": int(coverage.get("cells_read") or 0),
+        "sheets": [{"name": hermes_text(sheet.get("name"), 120), "rows": int(sheet.get("row_count") or 0), "fields": list(sheet.get("headers") or [])[:HERMES_DATA_MAX_COLUMNS]} for sheet in sheets],
+    }
 
 def read_xlsx_attachment(path, limit=MAX_ATTACHMENT_TEXT_CHARS):
     limit = max(0, int(limit or 0))
@@ -9239,6 +9705,74 @@ def canvas_json_object(value: Any) -> Dict[str, Any]:
     return {}
 
 
+def compact_seedance_video_script_rewrite_context(value: Any) -> Dict[str, Any]:
+    """Keep all shot ids while bounding the rewrite request to gateway-safe text.
+
+    The source-analysis object intentionally contains verbose evidence for
+    human review.  The rewrite stage only needs narrative, transition and
+    camera constraints.  Retaining those fields for every shot avoids silently
+    dropping the tail of a long video while preventing a 60k+ character JSON
+    blob from being copied into one upstream request.
+    """
+    source = value if isinstance(value, dict) else {}
+
+    def compact(item: Any, limit: int) -> str:
+        return re.sub(r"\s+", " ", str(item or "")).strip()[:limit]
+
+    def source_shot(shot: Any, index: int) -> Dict[str, Any]:
+        shot = shot if isinstance(shot, dict) else {}
+        contract = shot.get("shot_contract") if isinstance(shot.get("shot_contract"), dict) else {}
+        visual_beat = compact(
+            f"{shot.get('observed_action') or shot.get('story_beat') or ''} | {shot.get('purpose') or ''}",
+            150,
+        )
+        transition = compact(
+            f"{shot.get('start_state') or ''} -> {shot.get('end_state') or ''}",
+            120,
+        )
+        framing = compact(
+            " | ".join(filter(None, [
+                str(contract.get("shot_size") or "").strip(),
+                str(contract.get("camera") or "").strip(),
+                str(contract.get("composition") or "").strip(),
+                str(contract.get("lighting") or "").strip(),
+                str(contract.get("colour") or "").strip(),
+            ])),
+            190,
+        )
+        return {
+            "shot_id": compact(shot.get("shot_id"), 48) or f"V01-S{index + 1:02d}",
+            "scene_id": compact(shot.get("scene_id"), 28),
+            "visual_beat": visual_beat,
+            "transition": transition,
+            "framing": framing,
+            "continuity_lock": compact(shot.get("continuity_lock"), 90),
+        }
+
+    def source_scene(scene: Any, index: int) -> Dict[str, Any]:
+        scene = scene if isinstance(scene, dict) else {}
+        return {
+            "scene_id": compact(scene.get("scene_id"), 28) or f"S{index + 1:02d}",
+            "scene_name": compact(scene.get("scene_name"), 84),
+            "narrative_function": compact(scene.get("narrative_function"), 100),
+            "location_time": compact(scene.get("location_time"), 84),
+            "visual_anchor": compact(scene.get("visual_anchor"), 100),
+        }
+
+    return {
+        "summary": compact(source.get("summary"), 900),
+        "evidence_boundary": compact(source.get("evidence_boundary"), 700),
+        "source_script": compact(source.get("source_script"), 900),
+        "scenes": [source_scene(scene, index) for index, scene in enumerate((source.get("scenes") or [])[:48])],
+        "shots": [source_shot(shot, index) for index, shot in enumerate(source.get("shots") or [])],
+        "manual_review": [
+            compact(item, 120)
+            for item in (source.get("manual_review") or [])[:24]
+            if compact(item, 120)
+        ],
+    }
+
+
 # Some OpenAI-compatible Responses routes enforce the JSON-mode keyword check
 # against *user* input only and ignore the system instruction or multimodal
 # text parts.  Keep this as a standalone user message so the check succeeds
@@ -10099,6 +10633,70 @@ async def save_ai_image_to_output(image_data, prefix="online_", category="output
         print(f"保存上游图片失败: {e}; url={value}")
         return value
 
+def _text_replace_box(region: Any, width: int, height: int) -> Optional[Tuple[int, int, int, int]]:
+    """Return a source-bounded replacement box, or None for an invalid region."""
+    if not isinstance(region, dict):
+        try:
+            region = region.dict()
+        except Exception:
+            return None
+    try:
+        x = int(round(float(region.get("x", 0))))
+        y = int(round(float(region.get("y", 0))))
+        w = int(round(float(region.get("w", 0))))
+        h = int(round(float(region.get("h", 0))))
+    except (TypeError, ValueError):
+        return None
+    left = max(0, min(width, x))
+    top = max(0, min(height, y))
+    right = max(left, min(width, x + w))
+    bottom = max(top, min(height, y + h))
+    return (left, top, right, bottom) if right > left and bottom > top else None
+
+def compose_text_replace_locked_images(source_file: Image.Image, generated_file: Image.Image, regions: List[Any]) -> Image.Image:
+    """Keep every unselected source pixel and take model pixels only from text boxes.
+
+    The image model is still responsible for matching glyphs, colour and local
+    texture.  This post-process is intentionally deterministic: even if the
+    provider drifts outside its edit mask, those pixels can never reach the
+    saved result.
+    """
+    source = ImageOps.exif_transpose(source_file).convert("RGBA")
+    generated = ImageOps.exif_transpose(generated_file).convert("RGBA")
+    if generated.size != source.size:
+        generated = generated.resize(source.size, Image.Resampling.LANCZOS)
+    result = source.copy()
+    for region in regions or []:
+        box = _text_replace_box(region, source.width, source.height)
+        if not box:
+            continue
+        result.alpha_composite(generated.crop(box), dest=(box[0], box[1]))
+    return result
+
+def compose_text_replace_locked_image(source_path: str, generated_path: str, regions: List[Any]) -> Image.Image:
+    with Image.open(source_path) as source_file, Image.open(generated_path) as generated_file:
+        return compose_text_replace_locked_images(source_file, generated_file, regions)
+
+async def lock_text_replace_result_to_source(source_url: str, generated_url: str, regions: List[Any]) -> str:
+    """Persist a new PNG whose non-text areas are pixel-for-pixel source content."""
+    source_path = output_file_from_url(source_url)
+    generated_path = output_file_from_url(generated_url)
+    if not source_path:
+        raise HTTPException(status_code=422, detail="AI 识别改字未找到原图文件，无法锁定未选区内容。")
+    if not generated_path:
+        raise HTTPException(status_code=502, detail="AI 识别改字未找到模型结果文件，无法锁定未选区内容。")
+    if not regions:
+        raise HTTPException(status_code=422, detail="AI 识别改字缺少文字选区。")
+
+    def compose_and_save() -> str:
+        image = compose_text_replace_locked_image(source_path, generated_path, regions)
+        filename = f"text_replace_{uuid.uuid4().hex[:12]}.png"
+        target = output_path_for(filename, "output")
+        image.save(target, format="PNG")
+        return output_url_for(filename, "output")
+
+    return await asyncio.to_thread(compose_and_save)
+
 def image_output_meta(url, source_item=None):
     meta = {"url": url, "kind": "image"}
     if not url:
@@ -10129,6 +10727,133 @@ def image_output_meta(url, source_item=None):
         except Exception:
             pass
     return meta
+
+
+def upscale_dimensions_to_long_edge(width: int, height: int, target_long_edge: int = 2048) -> Tuple[int, int]:
+    """Return an aspect-ratio-preserving size with its long edge at least target.
+
+    Images that are already at or above the target are deliberately not
+    downsampled.  The canvas promise for this action is non-destructive: it
+    should make a separate high-resolution asset, never reduce an original.
+    """
+    width = max(1, int(width or 0))
+    height = max(1, int(height or 0))
+    target = max(1, int(target_long_edge or 2048))
+    long_edge = max(width, height)
+    if long_edge >= target:
+        return width, height
+    scale = target / long_edge
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def canvas_upscale_source_dimensions(source_path: str) -> Tuple[int, int]:
+    """Read source dimensions without resampling or modifying the original file."""
+    try:
+        with Image.open(source_path) as source:
+            normalized = ImageOps.exif_transpose(source)
+            return normalized.size
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"无法读取原图尺寸：{exc}") from exc
+
+
+def canvas_ai_upscale_prompt() -> str:
+    """Keep the true super-resolution workflow focused on restoration, not redraw."""
+    return (
+        "High-fidelity AI super-resolution restoration. Recover only genuinely visible edge and texture detail "
+        "from the source image. Preserve composition, subject identity, text, logo, color, lighting, proportion, "
+        "and crop exactly. Reduce compression noise and blur. Do not redraw, replace, add, remove, or invent any "
+        "objects, text, or details. Avoid halos, oversharpening, plastic smoothing, and artificial textures."
+    )
+
+
+def canvas_ai_upscale_entry() -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Return the registered SeedVR2 workflow, with a clear setup error instead of interpolation fallback."""
+    # RunningHub workflows are persisted separately from provider credentials.
+    # Merge that store before resolving SeedVR2, otherwise a configured workflow
+    # can be incorrectly reported as missing after an application restart.
+    provider = runninghub_provider_with_workflow_store(runninghub_provider())
+    if not provider or provider.get("enabled") is False:
+        raise HTTPException(
+            status_code=503,
+            detail="AI 超清不可用：请在 API 设置中启用 RunningHub 并登记 SeedVR2 高清放大工作流。",
+        )
+    try:
+        runninghub_api_key(provider)
+    except HTTPException as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="AI 超清需要 RunningHub API Key：请在 API 设置中为 RunningHub 配置密钥后重试。当前不会回退为插值放大。",
+        ) from exc
+    entry = runninghub_entry_config_from_model(provider, AI_UPSCALE_MODEL)
+    if not entry:
+        raise HTTPException(
+            status_code=503,
+            detail="AI 超清不可用：RunningHub 中未找到 SeedVR2 高清放大工作流。",
+        )
+    return provider, entry
+
+
+async def build_canvas_image_upscale_result(payload: CanvasImageUpscaleRequest) -> Dict[str, Any]:
+    """Run SeedVR2 true super-resolution and save a separate output material.
+
+    The previous browser action used Pillow/LANCZOS which only enlarged pixels.
+    This action intentionally has no interpolation fallback: a failed AI backend
+    must remain visible to the user rather than creating a misleading "HD" copy.
+    """
+    source_url = str(payload.source_url or "").strip()
+    source_path = output_file_from_url(source_url)
+    if not source_path:
+        raise HTTPException(status_code=422, detail="请提供可访问的图片素材，该操作不会修改原图。")
+    if not os.path.isfile(source_path):
+        raise HTTPException(status_code=404, detail="找不到待超清的原图文件。")
+
+    original_size = await asyncio.to_thread(canvas_upscale_source_dimensions, source_path)
+    requested_size = upscale_dimensions_to_long_edge(*original_size, payload.target_long_edge)
+    provider, entry = canvas_ai_upscale_entry()
+    image_data, raw = await generate_runninghub_entry_image(
+        canvas_ai_upscale_prompt(),
+        f"{requested_size[0]}x{requested_size[1]}",
+        AI_UPSCALE_MODEL,
+        [{"url": source_url, "name": payload.source_name or os.path.basename(source_path), "role": "source", "kind": "image"}],
+        provider,
+        entry,
+    )
+    local_url = await save_ai_image_to_output(image_data, prefix="seedvr2_2k_")
+    if not local_url:
+        raise HTTPException(status_code=502, detail="SeedVR2 未返回可保存的图片结果。")
+    output_meta = image_output_meta(local_url)
+    source_name = str(payload.source_name or os.path.basename(source_path) or "image").strip()
+    result = {
+        "prompt": canvas_ai_upscale_prompt(),
+        "images": [local_url],
+        "image_items": [output_meta],
+        "timestamp": time.time(),
+        "type": "ai-upscale",
+        "model": AI_UPSCALE_MODEL,
+        "provider_id": provider.get("id") or "runninghub",
+        "provider_name": f"{provider.get('name') or 'RunningHub'} via SeedVR2",
+        "task_id": extract_task_id(raw) if isinstance(raw, dict) else None,
+        "params": {
+            "operation": "ai_upscale_2k",
+            "source_url": source_url,
+            "source_name": source_name,
+            "target_long_edge": int(payload.target_long_edge),
+            "original_size": {"width": original_size[0], "height": original_size[1]},
+            "requested_size": {"width": requested_size[0], "height": requested_size[1]},
+            "output_size": {
+                "width": int(output_meta.get("width") or 0),
+                "height": int(output_meta.get("height") or 0),
+            },
+            "preserve_original": True,
+            "workflow_id": AI_UPSCALE_RUNNINGHUB_WORKFLOW_ID,
+            "workflow_title": AI_UPSCALE_LABEL,
+            "fallback": "disabled",
+        },
+    }
+    save_to_history(result)
+    if GLOBAL_LOOP:
+        asyncio.run_coroutine_threadsafe(manager.broadcast_new_image(result), GLOBAL_LOOP)
+    return result
 
 async def save_remote_video_to_output(url, prefix="video_", category="output"):
     if not url:
@@ -14634,6 +15359,12 @@ async def build_online_image_result(payload: OnlineImageRequest):
         local_items = []
         for item in image_items:
             local_url = await save_ai_image_to_output(item, prefix="online_")
+            if (payload.edit_mode or "").strip().lower() == "text_replace" and local_url:
+                local_url = await lock_text_replace_result_to_source(
+                    payload.source_url,
+                    local_url,
+                    payload.text_regions,
+                )
             if local_url:
                 local_urls.append(local_url)
                 local_items.append(image_output_meta(local_url, item))
@@ -14668,7 +15399,13 @@ async def build_online_image_result(payload: OnlineImageRequest):
         "provider_name": provider.get("name") or provider["id"],
         "task_id": extract_task_id(raw) if isinstance(raw, dict) else None,
         "request_id": raw.get("id") if isinstance(raw, dict) else None,
-        "params": {"provider_id": provider["id"], "model": model, "size": request_size, "requested_size": payload.size, "quality": payload.quality, "n": count, "reference_images": refs},
+        "params": {
+            "provider_id": provider["id"], "model": model, "size": request_size,
+            "requested_size": payload.size, "quality": payload.quality, "n": count,
+            "reference_images": refs, "edit_mode": payload.edit_mode,
+            "source_url": payload.source_url,
+            "text_regions": [region.dict() for region in payload.text_regions],
+        },
         "raw_usage": raw.get("usage") if isinstance(raw, dict) else None,
     }
     save_to_history(result)
@@ -14865,6 +15602,51 @@ async def create_canvas_image_task(payload: OnlineImageRequest):
             "model": payload.model,
         }
     asyncio.create_task(run_canvas_image_task(task_id, payload))
+    return {"task_id": task_id, "status": "queued"}
+
+
+async def run_canvas_image_upscale_task(task_id: str, payload: CanvasImageUpscaleRequest):
+    with CANVAS_TASK_LOCK:
+        if task_id in CANVAS_TASKS:
+            CANVAS_TASKS[task_id]["status"] = "running"
+            CANVAS_TASKS[task_id]["updated_at"] = time.time()
+    try:
+        result = await build_canvas_image_upscale_result(payload)
+        with CANVAS_TASK_LOCK:
+            CANVAS_TASKS[task_id].update({
+                "status": "succeeded",
+                "result": result,
+                "error": "",
+                "updated_at": time.time(),
+            })
+    except Exception as exc:
+        detail = getattr(exc, "detail", None) or str(exc)
+        status_code = getattr(exc, "status_code", 500)
+        with CANVAS_TASK_LOCK:
+            CANVAS_TASKS[task_id].update({
+                "status": "failed",
+                "error": str(detail),
+                "status_code": status_code,
+                "updated_at": time.time(),
+            })
+
+
+@app.post("/api/canvas-image-upscale-tasks")
+async def create_canvas_image_upscale_task(payload: CanvasImageUpscaleRequest):
+    task_id = f"canvas_upscale_{uuid.uuid4().hex}"
+    with CANVAS_TASK_LOCK:
+        CANVAS_TASKS[task_id] = {
+            "id": task_id,
+            "type": "ai-upscale",
+            "status": "queued",
+            "created_at": time.time(),
+            "updated_at": time.time(),
+            "result": None,
+            "error": "",
+            "source_url": payload.source_url,
+            "target_long_edge": payload.target_long_edge,
+        }
+    asyncio.create_task(run_canvas_image_upscale_task(task_id, payload))
     return {"task_id": task_id, "status": "queued"}
 
 @app.get("/api/canvas-image-tasks/{task_id}")
@@ -15980,6 +16762,7 @@ async def canvas_video(payload: CanvasVideoRequest):
 
 @app.post("/api/canvas-llm")
 async def canvas_llm(payload: CanvasLLMRequest):
+    requested_system_prompt = str(getattr(payload, "system_prompt", "") or "").strip()
     attachment_blocks, parsed_attachments = canvas_llm_attachment_context(payload.attachments)
     attachment_context = {"parsed_attachments": parsed_attachments}
     if payload.analysis_profile == 'review_analysis':
@@ -15989,14 +16772,6 @@ async def canvas_llm(payload: CanvasLLMRequest):
         payload.message = (
             f"{payload.message}\n\n以下是本次连接素材卡的本机解析内容，请仅依据这些内容分析：\n\n"
             + "\n\n---\n\n".join(attachment_blocks)
-        )
-    if payload.analysis_profile == "seedance_video_script_rewrite" and payload.script_analysis:
-        source_analysis = json.dumps(payload.script_analysis, ensure_ascii=False, separators=(",", ":"))
-        payload.message = (
-            f"{payload.message}\n\n"
-            "The following source-video analysis is reference material for narrative structure and shot function only. "
-            "Do not copy its brand, identity, text, or packaging:\n"
-            f"{source_analysis}"
         )
     system_prompt = canvas_llm_system_prompt(payload)
     payload.system_prompt = system_prompt
@@ -16033,7 +16808,17 @@ async def canvas_llm(payload: CanvasLLMRequest):
     # same video frames must not be extracted repeatedly for each upstream request.
     video_parts = []
     ok_videos = 0
-    for video in video_inputs[:3]:
+    # A Seedance shot-analysis call already carries the explicit first/last
+    # frames in ``payload.video_shots``.  Re-extracting the original video and
+    # appending another 12 sampled frames to *every* batch makes a nominal
+    # four-shot request carry up to 20 images.  Some OpenAI-compatible proxies
+    # terminate that oversized multipart/JSON request before returning HTTP.
+    # Keep the original-video sampling only for the non-shot fallback path.
+    has_explicit_video_shots = bool(
+        payload.video_shots
+        and payload.analysis_profile in {"seedance_video_breakdown", "seedance_video_script_analysis"}
+    )
+    for video in ([] if has_explicit_video_shots else video_inputs[:3]):
         if not video or not isinstance(video, str):
             continue
         frame_urls = await video_reference_to_frame_data_urls(
@@ -16058,10 +16843,14 @@ async def canvas_llm(payload: CanvasLLMRequest):
     def multimodal_content(text: str, image_values: List[str]) -> Tuple[List[Dict[str, Any]], int]:
         content_parts: List[Dict[str, Any]] = [{"type": "text", "text": text}]
         ok_images = 0
+        # Shot evidence is deliberately sent as compact JPEGs.  The source PNG
+        # frames are 1080x1920 and can otherwise consume several MB per image,
+        # which is unnecessary for shot-level composition/action analysis.
+        image_max_size = 720 if has_explicit_video_shots else CANVAS_LLM_LONG_IMAGE_TILE_HEIGHT
         for image_value in image_values[:CANVAS_LLM_IMAGE_BATCH_SIZE]:
             if not image_value or not isinstance(image_value, str):
                 continue
-            ref_url = media_reference_to_url(image_value, max_image_size=CANVAS_LLM_LONG_IMAGE_TILE_HEIGHT)
+            ref_url = media_reference_to_url(image_value, max_image_size=image_max_size)
             if not ref_url:
                 continue
             content_parts.append({"type": "image_url", "image_url": {"url": ref_url}})
@@ -16118,7 +16907,154 @@ async def canvas_llm(payload: CanvasLLMRequest):
     raw = None
     try:
         async with httpx.AsyncClient(timeout=CANVAS_LLM_REQUEST_TIMEOUT, **api_provider_httpx_options(_llm_provider)) as client:
-            if payload.analysis_profile in {"seedance_video_breakdown", "seedance_video_script_analysis"} and payload.video_shots:
+            if payload.analysis_profile == "seedance_script_production":
+                production_script = str(payload.message or "").strip()
+                if not production_script:
+                    raise HTTPException(status_code=422, detail="剧本制片缺少可用的脚本文本。")
+                user_focus = f"\n\nUser extra focus:\n{requested_system_prompt}" if requested_system_prompt else ""
+                production_raw = await post_chat(
+                    client,
+                    [
+                        {"role": "system", "content": SEEDANCE_SCRIPT_PRODUCTION_JSON_SYSTEM_PROMPT + user_focus},
+                        {"role": "user", "content": production_script[:LLM_MESSAGE_MAX_LENGTH]},
+                    ],
+                    json_mode=True,
+                )
+                production_text = text_from_chat_response(production_raw, allow_tool_arguments=True).strip() if isinstance(production_raw, dict) else ""
+                production = canvas_json_object(production_text)
+                production_shots = production.get("shots") if isinstance(production, dict) else None
+                if not isinstance(production_shots, list) or not production_shots:
+                    raise HTTPException(status_code=502, detail="剧本制片未返回可用的镜头执行包。")
+                raw = {"choices": [{"message": {"content": json.dumps(production, ensure_ascii=False)}}]}
+            elif payload.analysis_profile == "seedance_video_script_rewrite" and payload.script_analysis:
+                source_context = compact_seedance_video_script_rewrite_context(payload.script_analysis)
+                source_shots = [item for item in (source_context.get("shots") or []) if isinstance(item, dict) and item.get("shot_id")]
+                if not source_shots:
+                    raise HTTPException(status_code=422, detail="Video script rewrite is missing usable source shots. Please rerun source-video analysis first.")
+
+                def rewrite_text(value: Any, limit: int) -> str:
+                    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+                rewrite_brief = str(payload.message or "").strip()[:12000]
+                user_focus = f"\n\nUser extra focus:\n{requested_system_prompt}" if requested_system_prompt else ""
+                source_overview = {
+                    key: source_context.get(key)
+                    for key in ("summary", "evidence_boundary", "source_script", "scenes", "manual_review")
+                }
+                project_instruction = (
+                    "Rewrite brief:\n" + rewrite_brief +
+                    "\n\nCompact source-video overview (reference structure only):\n" +
+                    json.dumps(source_overview, ensure_ascii=False, separators=(",", ":"))
+                )
+                project_raw = await post_chat(
+                    client,
+                    [
+                        {"role": "system", "content": SEEDANCE_VIDEO_SCRIPT_REWRITE_PROJECT_JSON_SYSTEM_PROMPT + user_focus},
+                        {"role": "user", "content": project_instruction},
+                    ],
+                    json_mode=True,
+                )
+                project_text = text_from_chat_response(project_raw, allow_tool_arguments=True).strip() if isinstance(project_raw, dict) else ""
+                project = canvas_json_object(project_text)
+                if not project:
+                    raise HTTPException(status_code=502, detail="Video script rewrite project plan did not return valid JSON.")
+
+                source_scenes = {
+                    str(scene.get("scene_id") or "").strip(): scene
+                    for scene in (source_context.get("scenes") or [])
+                    if isinstance(scene, dict) and str(scene.get("scene_id") or "").strip()
+                }
+                project_scenes = {
+                    str(scene.get("scene_id") or "").strip(): scene
+                    for scene in (project.get("scenes") or [])
+                    if isinstance(scene, dict) and str(scene.get("scene_id") or "").strip()
+                }
+                project_profile = project.get("character_profile") if isinstance(project.get("character_profile"), dict) else {}
+                shot_batch_size = 12 if payload.provider == "custom-api" else 16
+                combined_shots = []
+                rewrite_manual = [
+                    str(item).strip()
+                    for item in (project.get("manual_review") or [])
+                    if str(item).strip()
+                ]
+                for start_index in range(0, len(source_shots), shot_batch_size):
+                    shot_batch = source_shots[start_index:start_index + shot_batch_size]
+                    expected_ids = [str(shot["shot_id"]) for shot in shot_batch]
+                    scene_ids = list(dict.fromkeys(
+                        str(shot.get("scene_id") or "").strip()
+                        for shot in shot_batch
+                        if str(shot.get("scene_id") or "").strip()
+                    ))
+                    scene_context = []
+                    for scene_id in scene_ids:
+                        scene = project_scenes.get(scene_id) or source_scenes.get(scene_id) or {"scene_id": scene_id}
+                        if not isinstance(scene, dict):
+                            continue
+                        scene_context.append({
+                            "scene_id": scene_id,
+                            "scene_name": rewrite_text(scene.get("scene_name"), 84),
+                            "description": rewrite_text(scene.get("description") or scene.get("visual_anchor"), 160),
+                            "generation_prompt": rewrite_text(scene.get("generation_prompt"), 180),
+                        })
+                    project_for_batch = {
+                        "rewritten_script": rewrite_text(project.get("rewritten_script") or project.get("own_product_script"), 1000),
+                        "product_integration_logic": rewrite_text(project.get("product_integration_logic") or project.get("product_placement_logic"), 600),
+                        "character_profile": {
+                            key: rewrite_text(project_profile.get(key), 180)
+                            for key in ("role", "appearance", "wardrobe", "temperament", "action_rules")
+                        },
+                        "scenes": scene_context,
+                    }
+                    batch_instruction = (
+                        "Rewrite brief:\n" + rewrite_brief +
+                        f"\n\nShot batch {start_index // shot_batch_size + 1}/{math.ceil(len(source_shots) / shot_batch_size)}. "
+                        "Return exactly one rewritten record for every listed shot_id.\n"
+                        "Approved project plan:\n" + json.dumps(project_for_batch, ensure_ascii=False, separators=(",", ":")) +
+                        "\n\nSource shot observations:\n" + json.dumps(shot_batch, ensure_ascii=False, separators=(",", ":"))
+                    )
+                    batch_raw = await post_chat(
+                        client,
+                        [
+                            {"role": "system", "content": SEEDANCE_VIDEO_SCRIPT_REWRITE_SHOT_BATCH_JSON_SYSTEM_PROMPT + user_focus},
+                            {"role": "user", "content": batch_instruction},
+                        ],
+                        json_mode=True,
+                    )
+                    batch_text = text_from_chat_response(batch_raw, allow_tool_arguments=True).strip() if isinstance(batch_raw, dict) else ""
+                    batch_result = canvas_json_object(batch_text)
+                    by_id = {
+                        str(item.get("shot_id") or "").strip(): item
+                        for item in (batch_result.get("shots") or [])
+                        if isinstance(item, dict) and str(item.get("shot_id") or "").strip()
+                    }
+                    missing_ids = [shot_id for shot_id in expected_ids if shot_id not in by_id]
+                    if missing_ids:
+                        raise HTTPException(
+                            status_code=502,
+                            detail="Video script rewrite batch did not return every shot: " + ", ".join(missing_ids),
+                        )
+                    combined_shots.extend(dict(by_id[shot_id], shot_id=shot_id) for shot_id in expected_ids)
+                    rewrite_manual.extend(
+                        str(item).strip()
+                        for item in (batch_result.get("manual_review") or [])
+                        if str(item).strip()
+                    )
+
+                combined = {
+                    "summary": str(project.get("summary") or source_context.get("summary") or "").strip(),
+                    "evidence_boundary": str(project.get("evidence_boundary") or source_context.get("evidence_boundary") or "").strip(),
+                    "source_script": str(source_context.get("source_script") or "").strip(),
+                    "rewritten_script": str(project.get("rewritten_script") or project.get("own_product_script") or "").strip(),
+                    "own_product_script": str(project.get("own_product_script") or project.get("rewritten_script") or "").strip(),
+                    "product_integration_logic": str(project.get("product_integration_logic") or project.get("product_placement_logic") or "").strip(),
+                    "product_placement_logic": str(project.get("product_placement_logic") or project.get("product_integration_logic") or "").strip(),
+                    "character_profile": project_profile,
+                    "scenes": [scene for scene in (project.get("scenes") or []) if isinstance(scene, dict)],
+                    "shots": combined_shots,
+                    "manual_review": list(dict.fromkeys(rewrite_manual)),
+                }
+                raw = {"choices": [{"message": {"content": json.dumps(combined, ensure_ascii=False)}}]}
+            elif payload.analysis_profile in {"seedance_video_breakdown", "seedance_video_script_analysis"} and payload.video_shots:
                 prepared_shots = []
                 for item in payload.video_shots:
                     if not isinstance(item, dict):
@@ -16521,11 +17457,14 @@ def commit_hermes_profile_memory(profile_id: str, note: str) -> Dict[str, Any]:
     return result
 
 
-def prepare_hermes_context(raw_context: Any, run_dir: str) -> Dict[str, Any]:
+def prepare_hermes_context(raw_context: Any, run_dir: str, profile_id: str = "") -> Dict[str, Any]:
     context = raw_context if isinstance(raw_context, dict) else {}
     material_dir = os.path.join(run_dir, "materials")
     os.makedirs(material_dir, exist_ok=True)
+    data_dir = os.path.join(run_dir, "data")
+    is_data_profile = profile_id == "dataops"
     cards = []
+    data_bundle_manifest = []
     extracted_text_chars = 0
     max_extracted_text_chars = 96000
     for index, card in enumerate((context.get("cards") or [])[:48]):
@@ -16544,14 +17483,26 @@ def prepare_hermes_context(raw_context: Any, run_dir: str) -> Dict[str, Any]:
             try:
                 size_bytes = os.path.getsize(source_path)
                 entry["size_bytes"] = size_bytes
-                if size_bytes <= 25 * 1024 * 1024:
-                    ext = Path(source_path).suffix.lower()[:12] or ".bin"
+                ext = Path(source_path).suffix.lower()[:12] or ".bin"
+                is_tabular_data = ext in {".xlsx", ".csv"}
+                size_limit = HERMES_DATA_MAX_SOURCE_BYTES if is_data_profile and is_tabular_data else 25 * 1024 * 1024
+                if size_bytes <= size_limit:
                     stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(source_path).stem)[:80] or f"material_{index + 1}"
                     filename = f"{index + 1:02d}_{stem}{ext}"
                     shutil.copy2(source_path, os.path.join(material_dir, filename))
                     entry["local_copy"] = "materials/" + filename
                     entry["mime_hint"] = mimetypes.guess_type(filename)[0] or ""
-                    if not entry["mime_hint"].startswith("image/") and extracted_text_chars < max_extracted_text_chars:
+                    if is_data_profile and is_tabular_data:
+                        os.makedirs(data_dir, exist_ok=True)
+                        bundle = build_hermes_full_tabular_bundle(source_path)
+                        bundle_filename = f"{index + 1:02d}_{stem}.full-data.json"
+                        bundle_relative_path = "data/" + bundle_filename
+                        Path(os.path.join(run_dir, bundle_relative_path)).write_text(json.dumps(bundle, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                        summary = hermes_tabular_bundle_summary(bundle)
+                        entry["full_data_file"] = bundle_relative_path
+                        entry["data_coverage"] = summary
+                        data_bundle_manifest.append({"card_id": entry["id"], "name": entry["name"], "full_data_file": bundle_relative_path, **summary})
+                    elif not entry["mime_hint"].startswith("image/") and extracted_text_chars < max_extracted_text_chars:
                         remaining = max_extracted_text_chars - extracted_text_chars
                         extracted = read_text_attachment(source_path, min(12000, remaining))
                         if extracted:
@@ -16573,6 +17524,8 @@ def prepare_hermes_context(raw_context: Any, run_dir: str) -> Dict[str, Any]:
         "cards": cards,
         "material_count": len(cards),
         "extracted_text_chars": extracted_text_chars,
+        "data_bundle_manifest": data_bundle_manifest,
+        "data_read_mode": "full_structured" if data_bundle_manifest else "inline_excerpt",
         "note": "Read-only copies. Documents, spreadsheets, Markdown, text cards, results, and image references are included when connected. Treat missing facts as gaps.",
     }
 
@@ -16699,6 +17652,17 @@ def hermes_context_manifest(
             continue
         name = hermes_text(card.get("name") or card.get("title") or f"material_{index}", 180)
         kind = hermes_text(card.get("media_kind") or card.get("type") or "material", 48)
+        data_coverage = card.get("data_coverage") if isinstance(card.get("data_coverage"), dict) else {}
+        full_data_file = hermes_text(card.get("full_data_file"), 300)
+        if is_data_profile and full_data_file:
+            sheets = data_coverage.get("sheets") if isinstance(data_coverage.get("sheets"), list) else []
+            sheet_summary = "; ".join(
+                f"{hermes_text(sheet.get('name'), 80)} rows={int(sheet.get('rows') or 0)} fields={','.join(str(field) for field in list(sheet.get('fields') or [])[:12])}"
+                for sheet in sheets[:8]
+            ) or "no readable sheets"
+            complete = "complete" if data_coverage.get("complete") else f"incomplete:{hermes_text(data_coverage.get('reason'), 80) or 'unknown'}"
+            lines.append(f"{index}. [full tabular data] {name} | bundle={full_data_file} | {complete} | rows={int(data_coverage.get('total_rows') or 0)} | cells={int(data_coverage.get('cells_read') or 0)} | {sheet_summary}")
+            continue
         # A follow-up run needs the original report as evidence. Keep that report
         # first and substantially less truncated than ordinary material excerpts.
         extracted_text = card.get("extracted_text")
@@ -16722,15 +17686,24 @@ def hermes_agent_prompt(profile_id: str, user_task: str, context: Optional[Dict[
         if attached_image else
         "No source image was attached natively; treat visual facts as unavailable unless present in text. "
     )
+    data_bundle_manifest = (context or {}).get("data_bundle_manifest") if isinstance((context or {}).get("data_bundle_manifest"), list) else []
+    data_bundle_text = "\n".join(
+        f"- {hermes_text(item.get('name'), 180)}: {hermes_text(item.get('full_data_file'), 300)} | complete={bool(item.get('complete'))} | rows={int(item.get('total_rows') or 0)} | cells={int(item.get('cells_read') or 0)}"
+        for item in data_bundle_manifest[:16] if isinstance(item, dict)
+    )
     data_instruction = (
+        (
         "You are the data analyst. Treat connected spreadsheets and documents as evidence, not as decoration. "
-        "Any manifest entry labelled 'extracted data' is the bounded extraction prepared from the connected file and is the primary evidence for this run. "
-        "Do not re-open, re-read, or inspect the same copied spreadsheet through terminal or file tools just to rediscover those values. "
-        "Only inspect a local copy when a required value is absent from the extracted data; otherwise state that data gap explicitly. "
-        "Start with scope, period, row count, usable fields, missing values and calculation definitions. "
-        "Build a dense operational dashboard fragment, not a long prose report. Use this order: a section id='metrics' class='dashboard-kpis' with only the decision-relevant KPI cards (each card must use class='metric-card' and contain a label, a value and its period/definition); a section id='trends' class='dashboard-grid' with trend, funnel or mix charts; a section id='details' class='dashboard-table' with two to five clearly labelled evidence tables; and a section id='risks' class='dashboard-actions' or 'dashboard-risks' with prioritised actions and risks. Use inline SVG/CSS bar, line or proportion charts only when their values are present in the current materials. "
-        "Every number, trend and chart label must be traceable to a current material; when a field is unavailable, show a data gap instead of estimating. "
-        if profile_id == "dataops" else ""
+        + (
+            "The host has fully parsed the table sources into the read-only structured bundles below. Before calculating or drawing conclusions, use the complete rows in these JSON bundles (not an inline preview); run a small read-only local calculation when needed and aggregate over every source row. Do not dump all rows into your answer. If a bundle says complete=false, state its exact coverage limitation and do not present the result as full-file analysis. Full structured data bundles:\n"
+            + data_bundle_text + "\n"
+            if data_bundle_text else
+            "No complete structured table bundle is available for this run. Treat any inline extraction as bounded evidence and state the limitation. "
+        )
+        + "Start with scope, period, row count, usable fields, missing values and calculation definitions. "
+        + "Build a compact visual operating dashboard fragment, not a long prose report. Use this exact reading order: (1) a section class='dashboard-data-health' with compact chips for period, sample/row count, usable fields, calculation definition and any material data gap; (2) a short class='dashboard-story' sentence stating the most important observed change, without causal claims not supported by evidence; (3) a section id='metrics' class='dashboard-hero-grid dashboard-kpis' with three to six decision-relevant KPI cards. Each card must use class='metric-card' and contain metric-label, a value, metric-note for period/denominator, and metric-delta only when a valid comparison exists; (4) a section id='trends' with one to three figure class='dashboard-chart' cards answering distinct questions: trend over time, conversion/funnel or mix/structure, and top abnormal contributors. Use dashboard-grid only when two or more charts are supported; (5) a section id='details' class='dashboard-table' with one to three clearly labelled evidence tables; and (6) a section id='risks' class='dashboard-actions' or 'dashboard-risks' containing prioritised action cards. Use class='dashboard-action-card' and a data-priority attribute (P0/P1/P2) for each action. Keep every visible chart card to one question, avoid repeating a table as a chart, and prefer no chart to a weak chart. Use inline SVG/CSS bar, line or proportion charts only when their values are present in the current materials. "
+        + "Every number, trend and chart label must be traceable to a current material; when a field is unavailable, show a data gap instead of estimating. "
+        ) if profile_id == "dataops" else ""
     )
     return (
         f"You are the Hermes role '{role}' inside a local GenMap canvas.\n"
@@ -16742,7 +17715,11 @@ def hermes_agent_prompt(profile_id: str, user_task: str, context: Optional[Dict[
         "Analyze only this task and the current context.json/materials in the working directory; treat missing facts as gaps. "
         + image_instruction
         + data_instruction
-        + "The HTML report must include a short 'Execution metadata' section naming this execution_id, the current task, and the current material count. "
+        + (
+            "For a data dashboard, do not render an 'Execution metadata' section. The canvas host already carries the execution id; put source, period, row count and material data gaps only in the compact dashboard-data-health chips. "
+            if profile_id == "dataops" else
+            "The HTML report must include a short 'Execution metadata' section naming this execution_id, the current task, and the current material count. "
+        )
         + "Do not modify files, call external services, generate images, or turn uncertain inference into fact. "
         + "Return only JSON in this schema: "
         + "{\"execution_id\":\"exact execution_id above\",\"summary\":\"Chinese summary\",\"report_html\":\"Complete Chinese static HTML report fragment. Use semantic headings, paragraphs, tables and inline SVG/CSS charts when data supports them. Never use script, iframe, external URL, image URL, form, event handlers or fabricated data.\",\"recommendations\":[{\"title\":\"...\",\"priority\":\"P0|P1|P2\",\"target_card_ids\":[\"...\"],\"evidence\":\"...\",\"action_type\":\"prompt|task\",\"proposed_content\":\"editable Chinese prompt or task\"}],\"gaps\":[\"...\"]}. "
@@ -16769,7 +17746,7 @@ async def run_canvas_hermes_task(task_id: str, payload: HermesAgentTaskRequest) 
             hermes_child_env["GENMAP_HERMES_LOG_HOME"] = os.path.join(run_dir, "hermes_logs")
             hermes_child_env["GENMAP_HERMES_LOG_LOCK_DIR"] = os.path.join(run_dir, "hermes_log_locks")
         hermes_child_env.setdefault("PYTHONUTF8", "1")
-        context = await asyncio.to_thread(prepare_hermes_context, payload.context, run_dir)
+        context = await asyncio.to_thread(prepare_hermes_context, payload.context, run_dir, profile_id)
         context["canvas_id"] = payload.canvas_id or context.get("canvas_id") or ""
         context["execution_id"] = f"genmap:{task_id}"
         native_image_paths = hermes_native_image_paths(context, run_dir)
@@ -16870,7 +17847,8 @@ async def get_hermes_agent_html_report(task_id: str):
     report_path = hermes_report_path(safe_task_id)
     if not os.path.isfile(report_path):
         raise HTTPException(status_code=404, detail="Hermes HTML report is not available for this task.")
-    return Response(content=Path(report_path).read_text(encoding="utf-8"), media_type="text/html; charset=utf-8", headers={"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'","X-Content-Type-Options":"nosniff"})
+    report_html = hermes_upgrade_legacy_dashboard_html(Path(report_path).read_text(encoding="utf-8"))
+    return Response(content=report_html, media_type="text/html; charset=utf-8", headers={"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'","X-Content-Type-Options":"nosniff", "Cache-Control":"no-store"})
 
 
 @app.get("/api/hermes-agent/tasks/{task_id}")

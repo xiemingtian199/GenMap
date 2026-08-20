@@ -401,9 +401,12 @@
         const data = dataFor(node);
         root.append(chip(node), note(`${data.taskType || 'image'} · ${data.dimensions || '尺寸待定'} · ${data.configDirty ? '配置待保存' : '当前配置已固化'} · 配置版本 v${Math.max(1, Number(data.configVersion) || 1)} · ${data.reviewStatus || '待人工审核'}`, data.configDirty ? '#b54708' : '#475467'));
         if(data.skuCode) root.appendChild(note(`SKU：${data.skuCode}`, '#155eef'));
-        if(data.taskType === 'annotation_edit'){
+        if(data.taskType === 'annotation_edit' || data.taskType === 'text_replace_edit'){
             const marks = Array.isArray(data.annotation?.annotations) ? data.annotation.annotations.length : 0;
-            root.appendChild(note(`圈选修改任务：已保留原图、标注辅助图和 ${marks} 个标注区域；可先修改提示词与参考图，再手动创建生图链路。`, '#8a5d00'));
+            const isTextReplace = data.taskType === 'text_replace_edit';
+            root.appendChild(note(isTextReplace
+                ? `AI 识别改字任务：已保留原图、文字选区遮罩和 ${marks} 个文字区域。模型仅用于匹配并替换选区文字；结果会锁定保留所有未选区像素。`
+                : `圈选修改任务：已保留原图、标注辅助图和 ${marks} 个标注区域；可先修改提示词与参考图，再手动创建生图链路。`, '#8a5d00'));
         }        root.appendChild(note('生图模型：GPT-Image-2（当前画布统一维护，不支持单卡覆盖）', '#155eef'));
         field(root, node, '尺寸', 'dimensions', {placeholder:'1440×1440'}, actions);
         field(root, node, '单次生成数量', 'count', {type:'number'}, actions);
@@ -672,7 +675,6 @@
         loadTemplates, applyAnalysisTemplate, openTemplateSettings, reusableCustomAnalysisTemplates, saveReusableCustomAnalysisTemplate, loadTemplateLibrary, templateSnapshot, applyNodeTemplate, createProcessorFromTemplate, createTextAsset, createResult
     };
 })(window);
-
 
 
 

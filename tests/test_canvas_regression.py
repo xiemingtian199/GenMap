@@ -277,7 +277,16 @@ class CanvasCreateFlowStaticTests(unittest.TestCase):
         self.assertIn("[card?.first_id].forEach(frameId=>{", source)
         self.assertIn("latest.cards.flatMap(card=>[card?.first_id]).filter(Boolean);", source)
         self.assertIn("const requiresVideoFrames = isVideoAnalysis && (!isScriptRewrite || scriptPhase === 'analysis');", source)
-        self.assertIn("const preparedFrames = requiresVideoFrames ? seedanceVideoShotAnalysisFrameUrls(node) : [];", source)
+        self.assertIn("const requestedVideoShots=Array.isArray(options.videoShots) ? options.videoShots : seedanceVideoShotManifest(node);", source)
+        self.assertIn("async function runSeedanceVideoAnalysisBatches(node, input, options={})", source)
+        self.assertIn("已完成的镜头会自动保留；如上游中断，可再次点击继续。", source)
+        self.assertIn("String(node?.llmProvider || '').trim().toLowerCase()==='custom-api'", source)
+
+    def test_seedance_video_shots_do_not_repeat_full_video_frames(self):
+        source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+        self.assertIn("has_explicit_video_shots", source)
+        self.assertIn("for video in ([] if has_explicit_video_shots else video_inputs[:3])", source)
+        self.assertIn("image_max_size = 720 if has_explicit_video_shots", source)
         self.assertNotIn("nodes.push(group,first,prompt,last);", source)
         self.assertIn("FINAL GENERATION MODE: first-frame I2V only.", main.SEEDANCE_VIDEO_BREAKDOWN_JSON_SYSTEM_PROMPT)
 

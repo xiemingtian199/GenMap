@@ -21,7 +21,7 @@
     <script src="/static/js/theme.js?v=2026.07.17.1784611696"></script>
     <script src="/static/js/touch-mouse.js?v=2026.07.17.1784611696"></script>
     <script src="/static/js/i18n.js?v=2026.07.17.1784886838"></script>
-    <link rel="stylesheet" href="/static/css/canvas.css?v=2026.07.17.1786080880&ui=20260807.10">
+    <link rel="stylesheet" href="/static/css/canvas.css?v=2026.07.17.1786617517&ui=20260813.3">
     <link rel="stylesheet" href="/static/css/saima-workflow.css?v=2026.07.17.1784721833">
     <link rel="stylesheet" href="/static/css/saima-manual-workflow.css?v=2026.07.17.1784770196">
     <link rel="stylesheet" href="/static/css/image-annotation-editor.css?v=2026.07.17.1784635854">
@@ -86,6 +86,7 @@
                 <button class="menu-btn data-canvas-menu" onclick="menuAdd('data-hermes-tmall')"><i data-lucide="chart-line" class="w-4 h-4"></i><span>天猫分析</span></button>
                 <button class="menu-btn data-canvas-menu" onclick="menuAdd('data-hermes-xiaohongshu')"><i data-lucide="chart-bar-big" class="w-4 h-4"></i><span>小红书分析</span></button>
                 <button class="menu-btn" onclick="menuAdd('videoAnalysis')"><i data-lucide="scan-video" class="w-4 h-4"></i><span>Seedance 2.0 视频拆解</span></button>
+                <button class="menu-btn video-workflow-menu" onclick="menuAdd('scriptProduction')"><i data-lucide="clapperboard" class="w-4 h-4"></i><span>剧本制片</span></button>
                 <button class="menu-btn" onclick="menuAdd('gemini-web-video')"><i data-lucide="sparkles" class="w-4 h-4"></i><span>Gemini 网页视频任务</span></button>
                 <button class="menu-btn opportunity-create-only" onclick="menuAdd('opportunity-text')"><i data-lucide="notebook-pen" class="w-4 h-4"></i><span>文字素材</span></button>
                 <button class="menu-btn opportunity-create-only" onclick="menuAdd('opportunity-processor')"><i data-lucide="git-fork" class="w-4 h-4"></i><span>处理节点</span></button>
@@ -190,6 +191,8 @@
                     <div class="output-preview-actions">
                         <button id="outputLayerComposeBtn" class="preview-text-btn" type="button" title="图层合成" aria-label="图层合成"><i data-lucide="layers-3" class="w-3.5 h-3.5"></i><span>图层合成</span></button>
                         <button id="outputAnnotationBtn" class="preview-text-btn" type="button" title="圈选修改" aria-label="圈选修改"><i data-lucide="scan" class="w-3.5 h-3.5"></i><span>圈选修改</span></button>
+                        <button id="outputTextReplaceBtn" class="preview-text-btn" type="button" title="AI 识别改字" aria-label="AI 识别改字"><i data-lucide="text-cursor-input" class="w-3.5 h-3.5"></i><span>AI 识别改字</span></button>
+                        <button id="outputUpscaleBtn" class="preview-text-btn" type="button" title="一键超清 2K" aria-label="一键超清 2K"><i data-lucide="maximize-2" class="w-3.5 h-3.5"></i><span>超清 2K</span></button>
                         <button id="outputDownloadBtn" class="preview-icon-btn" type="button" title="下载" aria-label="下载" data-i18n-title="canvas.download"><i data-lucide="download" class="w-4 h-4"></i></button>
                         <button id="outputDownloadAllBtn" class="preview-icon-btn" type="button" title="下载全部图片" aria-label="下载全部图片" data-i18n-title="canvas.outputDownloadAllImages" style="display:none"><i data-lucide="archive" class="w-4 h-4"></i></button>
                         <button class="preview-icon-btn" type="button" title="关闭" aria-label="关闭" onclick="closeOutputLightbox()" data-i18n-title="common.close"><i data-lucide="x" class="w-4 h-4"></i></button>
@@ -384,10 +387,10 @@
     </div>
 
     <script src="/static/js/ltx-director-timeline.js?v=2026.07.17.1784611696"></script>
-    <script src="/static/js/image-annotation-editor.js?v=2026.07.17.1785482822"></script>
+    <script src="/static/js/image-annotation-editor.js?v=2026.07.17.1786594173"></script>
     <script src="/static/js/saima-workflow.js?v=2026.07.17.1784770196"></script>
     <script src="/static/js/saima-manual-workflow.js?v=2026.07.17.1784781343"></script>
-    <script src="/static/js/opportunity-workflow.js?v=2026.07.17.1786081083"></script>
-    <script src="/static/js/canvas.js?v=2026.07.17.1786082044&ui=20260807.10"></script>
+    <script src="/static/js/opportunity-workflow.js?v=2026.07.17.1786594366"></script>
+    <script src="/static/js/canvas.js?v=2026.07.17.1786617499&ui=20260813.3"></script>
 </body>
 </html>

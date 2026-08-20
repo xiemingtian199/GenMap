@@ -3,6 +3,10 @@ setlocal EnableExtensions
 cd /d "%~dp0"
 set "PYEXE=%~dp0runtime\Scripts\python.exe"
 set "PRODUCT_OPPORTUNITY_PORT=3101"
+rem Keep local ComfyUI ready with the canvas so the first ComfyUI node does not fail.
+set "COMFYUI_AUTO_START=true"
+set "COMFYUI_START_ON_CANVAS_BOOT=true"
+set "COMFYUI_LOCAL_ROOT=E:\comfyUI\ComfyUI_windows_portable"
 if not exist "%PYEXE%" (
   echo Required local runtime was not found: %PYEXE%
   pause

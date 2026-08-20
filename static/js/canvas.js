@@ -291,6 +291,8 @@ const outputResolution = document.getElementById('outputResolution');
 const outputDownloadBtn = document.getElementById('outputDownloadBtn');
 const outputDownloadAllBtn = document.getElementById('outputDownloadAllBtn');
 const outputAnnotationBtn = document.getElementById('outputAnnotationBtn');
+const outputTextReplaceBtn = document.getElementById('outputTextReplaceBtn');
+const outputUpscaleBtn = document.getElementById('outputUpscaleBtn');
 const outputLayerComposeBtn = document.getElementById('outputLayerComposeBtn');
 const outputLightboxVideo = document.getElementById('outputLightboxVideo');
 const outputPromptPanel = document.getElementById('outputPromptPanel');
@@ -361,6 +363,7 @@ function canvasWorkspaceProfile(target=canvas){
 }
 function isDataCanvas(target=canvas){ return canvasWorkspaceProfile(target) === 'data'; }
 function supportsVideoScriptRewrite(target=canvas){ return ['full','video-replication'].includes(canvasWorkspaceProfile(target)); }
+function supportsScriptProduction(target=canvas){ return ['full','video-replication'].includes(canvasWorkspaceProfile(target)); }
 function canvasWorkspaceLabel(target=canvas){
     const labels={
         full:'\u5168\u529f\u80fd\u5de5\u4f5c\u53f0',
@@ -3975,6 +3978,9 @@ function isVideoBreakdownNode(node){
 function isVideoScriptRewriteNode(node){
     return node?.type === 'llm' && node.llmPreset === 'seedance_video_script_rewrite';
 }
+function isScriptProductionNode(node){
+    return node?.type === 'llm' && node.llmPreset === 'seedance_script_production';
+}
 function isSeedanceVideoAnalysisNode(node){
     return isVideoBreakdownNode(node) || isVideoScriptRewriteNode(node);
 }
@@ -3985,29 +3991,42 @@ function videoScriptPhase(node, requested=''){
 }
 function videoScriptAnalysisContext(node){
     const source=node?.videoScriptAnalysis || {};
-    const compact=value=>String(value || '').replace(/\s+/g,' ').trim().slice(0,260);
+    const compact=(value,limit=120)=>String(value || '').replace(/\s+/g,' ').trim().slice(0,limit);
+    const compactScene=(scene,index)=>({
+        scene_id:compact(scene?.scene_id,28) || `S${index+1}`,
+        scene_name:compact(scene?.scene_name,84),
+        narrative_function:compact(scene?.narrative_function,100),
+        location_time:compact(scene?.location_time,84),
+        visual_anchor:compact(scene?.visual_anchor,100)
+    });
+    const compactShot=(shot,index)=>{
+        const contract=shot?.shot_contract || {};
+        return {
+            shot_id:compact(shot?.shot_id,48) || `V01-S${index+1}`,
+            scene_id:compact(shot?.scene_id,28),
+            observed_action:compact(shot?.observed_action || shot?.story_beat,110),
+            purpose:compact(shot?.purpose,70),
+            start_state:compact(shot?.start_state,80),
+            end_state:compact(shot?.end_state,80),
+            continuity_lock:compact(shot?.continuity_lock,90),
+            shot_contract:{
+                shot_size:compact(contract?.shot_size,35),
+                camera:compact(contract?.camera,70),
+                composition:compact(contract?.composition,80),
+                lighting:compact(contract?.lighting,60),
+                colour:compact(contract?.colour,40)
+            }
+        };
+    };
     return {
-        summary:compact(source.summary),
-        evidence_boundary:compact(source.evidence_boundary),
-        source_script:compact(source.source_script),
-        scenes:(source.scenes || []).slice(0,16).map((scene,index)=>({
-            scene_id:compact(scene?.scene_id) || `S${index+1}`,
-            scene_name:compact(scene?.scene_name),
-            narrative_function:compact(scene?.narrative_function),
-            location_time:compact(scene?.location_time),
-            visual_anchor:compact(scene?.visual_anchor)
-        })),
-        shots:(source.shots || []).slice(0,48).map((shot,index)=>({
-            shot_id:compact(shot?.shot_id) || `V01-S${index+1}`,
-            scene_id:compact(shot?.scene_id),
-            observed_action:compact(shot?.observed_action),
-            purpose:compact(shot?.purpose),
-            start_state:compact(shot?.start_state),
-            end_state:compact(shot?.end_state),
-            continuity_lock:compact(shot?.continuity_lock),
-            shot_contract:Object.fromEntries(Object.entries(shot?.shot_contract || {}).map(([key,value])=>[key,compact(value)]))
-        })),
-        manual_review:(source.manual_review || []).slice(0,24).map(compact).filter(Boolean)
+        summary:compact(source.summary,900),
+        evidence_boundary:compact(source.evidence_boundary,700),
+        source_script:compact(source.source_script,900),
+        scenes:(source.scenes || []).slice(0,48).map(compactScene),
+        // Retain every shot. The backend performs a second defensive compaction,
+        // so a long video never silently loses the tail of its script.
+        shots:(source.shots || []).map(compactShot),
+        manual_review:(source.manual_review || []).slice(0,24).map(item=>compact(item,120)).filter(Boolean)
     };
 }
 function videoAnalysisDirectRefs(node){
@@ -4298,6 +4317,122 @@ function seedanceVideoShotManifest(node){
         parent_shot_id:String(shot?.parent_shot_id || '')
     })).filter(shot=>shot.shot_id && shot.first_frame_url && shot.last_frame_url);
 }
+function seedanceVideoAnalysisBatchSize(node){
+    // The API currently accepts up to eight images per request. A source shot
+    // always needs a first and tail frame. The configured custom API proxy is
+    // less tolerant of large data-url payloads, so it uses two shots per call;
+    // other routes retain the four-shot default. Keeping the unit small also
+    // makes an interrupted analysis safely resumable.
+    if(String(node?.llmProvider || '').trim().toLowerCase()==='custom-api') return 2;
+    const identityCount=isVideoBreakdownNode(node) ? videoAnalysisReplacementRefs(node).length : 0;
+    return Math.max(1,Math.floor(Math.max(2,8-Math.min(2,identityCount))/2));
+}
+function uniqueVideoAnalysisText(values){
+    return [...new Set((values || []).map(value=>String(value || '').trim()).filter(Boolean))].join('\n');
+}
+function mergeSeedanceVideoAnalysisResult(previous, incoming){
+    const base=previous && typeof previous==='object' ? previous : {};
+    const next=incoming && typeof incoming==='object' ? incoming : {};
+    const shotById=new Map();
+    [...(base.shots || []),...(next.shots || [])].forEach(shot=>{
+        const shotId=String(shot?.shot_id || '').trim();
+        if(shotId) shotById.set(shotId,shot);
+    });
+    const sceneByKey=new Map();
+    [...(base.scenes || []),...(next.scenes || [])].forEach((scene,index)=>{
+        if(!scene || typeof scene!=='object') return;
+        const key=String(scene.scene_id || scene.id || `${scene.start_seconds || ''}-${scene.end_seconds || ''}-${index}`);
+        sceneByKey.set(key,scene);
+    });
+    return {
+        ...base,
+        ...next,
+        summary:uniqueVideoAnalysisText([base.summary,next.summary]),
+        evidence_boundary:uniqueVideoAnalysisText([base.evidence_boundary,next.evidence_boundary]),
+        source_script:uniqueVideoAnalysisText([base.source_script,next.source_script]),
+        scenes:[...sceneByKey.values()],
+        shots:[...shotById.values()],
+        manual_review:[...new Set([...(base.manual_review || []),...(next.manual_review || [])].map(value=>String(value || '').trim()).filter(Boolean))]
+    };
+}
+function seedanceVideoProgressText(progress){
+    if(!progress || typeof progress!=='object') return '';
+    const total=Math.max(0,Number(progress.totalShots || 0));
+    const done=Math.min(total,Math.max(0,Number(progress.completedShots || 0)));
+    const batches=Math.max(0,Number(progress.totalBatches || 0));
+    const completed=Math.min(batches,Math.max(0,Number(progress.completedBatches || 0)));
+    if(!total || !batches) return '';
+    return `已完成 ${done}/${total} 个镜头（第 ${completed}/${batches} 批）`;
+}
+async function runSeedanceVideoAnalysisBatches(node, input, options={}){
+    const phase=videoScriptPhase(node,options.videoScriptPhase);
+    const profile=isVideoScriptRewriteNode(node) ? 'script-analysis' : 'video-breakdown';
+    let preparedShots=seedanceVideoShotManifest(node);
+    const previous=node.videoAnalysisProgress;
+    const resumable=previous && !previous.completed && previous.phase===phase
+        && previous.runId && previous.runId===node.videoBreakdownRunId
+        && Array.isArray(previous.result?.shots) && preparedShots.length;
+    if(!resumable){
+        await prepareSeedanceVideoBreakdown(node,{cascadeTargetId:options.cascadeTargetId});
+        preparedShots=seedanceVideoShotManifest(node);
+    }
+    if(!preparedShots.length) throw new Error('未识别到可用于脚本分析的首尾帧。');
+    const batchSize=seedanceVideoAnalysisBatchSize(node);
+    const batches=[];
+    for(let index=0;index<preparedShots.length;index+=batchSize) batches.push(preparedShots.slice(index,index+batchSize));
+    let progress=resumable ? previous : {
+        runId:String(node.videoBreakdownRunId || uid('video-analysis')),
+        phase,
+        profile,
+        totalShots:preparedShots.length,
+        totalBatches:batches.length,
+        completedShots:0,
+        completedBatches:0,
+        completedShotIds:[],
+        result:{summary:'',evidence_boundary:'',source_script:'',scenes:[],shots:[],manual_review:[]},
+        completed:false,
+        updatedAt:Date.now()
+    };
+    const completedIds=new Set((progress.completedShotIds || []).map(value=>String(value || '')).filter(Boolean));
+    let combined=mergeSeedanceVideoAnalysisResult({},progress.result);
+    for(let batchIndex=0;batchIndex<batches.length;batchIndex++){
+        const batch=batches[batchIndex];
+        const pending=batch.filter(shot=>!completedIds.has(shot.shot_id));
+        if(!pending) continue;
+        if(!pending.length) continue;
+        progress.currentBatch=batchIndex+1;
+        progress.updatedAt=Date.now();
+        node.videoAnalysisProgress=progress;
+        node.outputText=`正在分析原视频：${seedanceVideoProgressText(progress)}。已完成的镜头会自动保留；如上游中断，可再次点击继续。`;
+        refreshNodes([node.id]);
+        scheduleSave();
+        const raw=await callCanvasLLM(node,input,[],{
+            ...options,
+            videoScriptPhase:phase,
+            videoShots:pending
+        });
+        const result=parseSeedanceBreakdownResponse(raw);
+        const returnedIds=new Set((result.shots || []).map(shot=>String(shot?.shot_id || '').trim()).filter(Boolean));
+        const missing=pending.map(shot=>shot.shot_id).filter(shotId=>!returnedIds.has(shotId));
+        if(missing.length) throw new Error(`第 ${batchIndex+1}/${batches.length} 批未返回完整镜头：${missing.join(', ')}`);
+        combined=mergeSeedanceVideoAnalysisResult(combined,result);
+        pending.forEach(shot=>completedIds.add(shot.shot_id));
+        progress.result=combined;
+        progress.completedShotIds=[...completedIds];
+        progress.completedShots=completedIds.size;
+        progress.completedBatches=batches.filter(item=>item.every(shot=>completedIds.has(shot.shot_id))).length;
+        progress.updatedAt=Date.now();
+        node.videoAnalysisProgress=progress;
+        node.outputText=`正在分析原视频：${seedanceVideoProgressText(progress)}。已完成的镜头会自动保留；如上游中断，可再次点击继续。`;
+        refreshNodes([node.id]);
+        scheduleSave();
+    }
+    progress.completed=true;
+    progress.currentBatch=progress.totalBatches;
+    progress.updatedAt=Date.now();
+    node.videoAnalysisProgress=progress;
+    return {result:combined,preparedShots};
+}
 async function prepareSeedanceVideoBreakdown(node, options={}){
     const videos = videoAnalysisVideoUrls(node);
     const response = await cascadeFetch('/api/canvas-video-shots', {
@@ -4438,7 +4573,12 @@ function formatVideoScriptAnalysisMarkdown(result, preparedShots){
     }
     lines.push('## \u955c\u5934\u89c2\u5bdf','');
     const byId=new Map((result?.shots || []).filter(Boolean).map(shot=>[String(shot.shot_id || ''),shot]));
-    (preparedShots || []).forEach(source=>{
+    const sourceShots=Array.isArray(preparedShots) && preparedShots.length ? preparedShots : (result?.shots || []).map((shot,index)=>({
+        shot_id:shot?.shot_id || `S${String(index + 1).padStart(2,'0')}`,
+        start_seconds:Number.isFinite(Number(shot?.start_seconds)) ? Number(shot.start_seconds) : index * 10,
+        end_seconds:Number.isFinite(Number(shot?.end_seconds)) ? Number(shot.end_seconds) : (index + 1) * 10
+    }));
+    sourceShots.forEach(source=>{
         const shot=byId.get(String(source.shot_id || '')) || {};
         lines.push(`### ${source.shot_id}`,'',`- \u53ef\u89c1\u52a8\u4f5c：${seedanceShotText(shot,'observed_action') || '\u5f85\u786e\u8ba4'}`,`- \u955c\u5934\u4f5c\u7528：${seedanceShotText(shot,'purpose') || '\u5f85\u786e\u8ba4'}`,`- \u8fde\u7eed\u6027\u9501：${seedanceShotText(shot,'continuity_lock') || '\u5f85\u786e\u8ba4'}`,'');
     });
@@ -4664,7 +4804,7 @@ function videoScriptFirstFramePrompt(value){
 function videoScriptRewriteSectionKey(card){
     const role=String(card?.videoScriptRewrite?.role || card?.key || 'other');
     if(role==='rewritten_script') return 'overview';
-    if(role==='character_profile' || role==='character_turnaround') return 'character';
+    if(role==='character_profile' || role==='character_turnaround' || role.startsWith('character_')) return 'character';
     if(role.startsWith('scene_')) return 'scene';
     const shotId=videoScriptRewriteShotId(card);
     return shotId ? `shot:${shotId}` : 'other';
@@ -4701,8 +4841,8 @@ function videoScriptRewriteReferenceGuideHtml(node){
     const output=String(guide.output || '').trim();
     return `<aside class="video-script-reference-guide"><div class="guide-title">\u56fe\u7247\u8f93\u5165</div><ul>${inputHtml}</ul>${output ? `<div class="guide-output">\u9884\u671f\u4ea7\u51fa\uff1a<strong>${escapeHtml(output)}</strong></div>` : ''}</aside>`;
 }
-function videoScriptRewriteSectionTitle(key){
-    if(key==='overview') return '仿写脚本 · 总览';
+function videoScriptRewriteSectionTitle(key, node=null){
+    if(key==='overview') return isScriptProductionNode(node) ? '剧本制片 · 总览' : '仿写脚本 · 总览';
     if(key==='character') return '人物设定 · 参考与三视图';
     if(key==='scene') return '场景设定 · 生图提示词';
     if(key.startsWith('shot:')) return `${key.slice(5)} · 镜头执行包`;
@@ -4749,7 +4889,7 @@ function layoutVideoScriptRewriteSections(node, runId, cards=[], options={}){
         group.y=cursorY-54;
         group.w=width;
         group.h=height;
-        group.title=videoScriptRewriteSectionTitle(section.key);
+        group.title=videoScriptRewriteSectionTitle(section.key,node);
         group.items=section.cards.map(card=>card.id);
         group.videoScriptRewrite={...(group.videoScriptRewrite || {}),runId,sourceNodeId:node.id,role:'rewrite_output_section',section:section.key,layout:'shot-groups-v2'};
         section.cards.forEach((card,cardIndex)=>{
@@ -4799,10 +4939,25 @@ function materializeVideoScriptRewriteCards(node, result, preparedShots){
     const character=videoScriptProfileText(result?.character_profile, [
         ['角色定位','role'],['外观与体态','appearance'],['服装','wardrobe'],['气质','temperament'],['动作规则','action_rules']
     ]);
+    const directProduction=isScriptProductionNode(node);
+    const scriptName=directProduction ? '制片脚本' : '仿写脚本';
+    const rawCharacters=Array.isArray(result?.characters) && result.characters.length
+        ? result.characters
+        : [result?.character_profile || {}];
+    const characterCards=rawCharacters.flatMap((entry,index)=>{
+        const characterId=String(entry?.character_id || entry?.id || `P${String(index + 1).padStart(2,'0')}`).trim() || `P${String(index + 1).padStart(2,'0')}`;
+        const displayName=String(entry?.name || entry?.role || characterId).trim() || characterId;
+        const profile=videoScriptProfileText(entry, [
+            ['角色定位','role'],['外观与体态','appearance'],['服装','wardrobe'],['气质','temperament'],['动作规则','action_rules'],['连续性锁','continuity_lock']
+        ]) || (index===0 ? character : '未返回人物设定，请人工补充。');
+        return [
+            {id:uid('prompt'),type:'prompt',key:`character_${characterId}_profile`,characterId,name:`${characterId} · ${displayName} · 人物设定`,text:profile || '未返回人物设定，请人工补充。'},
+            {id:uid('prompt'),type:'prompt',key:`character_${characterId}_turnaround`,characterId,name:`${characterId} · ${displayName} · 三视图 Image2 提示词`,text:String(entry?.turnaround_prompt || '').trim() || (index===0 ? String(result?.character_profile?.turnaround_prompt || '').trim() : '') || '未返回人物三视图提示词，请人工补充。'}
+        ];
+    });
     const cards=[
-        {id:uid('prompt'),type:'prompt',key:'rewritten_script',name:'仿写脚本',text:[String(result?.rewritten_script || result?.own_product_script || '').trim(),String(result?.product_integration_logic || result?.product_placement_logic || '').trim() ? `\n\n产品植入逻辑：${String(result.product_integration_logic || result.product_placement_logic).trim()}` : ''].filter(Boolean).join('') || '未返回仿写脚本，请人工补充。'},
-        {id:uid('prompt'),type:'prompt',key:'character_profile',name:'人物设定',text:character || '未返回人物设定，请人工补充。'},
-        {id:uid('prompt'),type:'prompt',key:'character_turnaround',name:'人物三视图 · Image2 生图提示词',text:String(result?.character_profile?.turnaround_prompt || '').trim() || '未返回人物三视图提示词，请人工补充。'}
+        {id:uid('prompt'),type:'prompt',key:'rewritten_script',name:scriptName,text:[String(result?.rewritten_script || result?.own_product_script || '').trim(),String(result?.product_integration_logic || result?.product_placement_logic || '').trim() ? `\n\n产品植入逻辑：${String(result.product_integration_logic || result.product_placement_logic).trim()}` : ''].filter(Boolean).join('') || `未返回${scriptName}，请人工补充。`},
+        ...characterCards
     ];
     const scenes=Array.isArray(result?.scenes) && result.scenes.length ? result.scenes : (result?.scene_profile ? [{scene_id:'S01',scene_name:'场景设定',description:videoScriptProfileText(result.scene_profile,[['场景','location'],['时间','time_of_day'],['光线','lighting'],['色彩','palette'],['布景规则','set_rules']]),generation_prompt:result?.scene_profile?.generation_prompt || ''}] : []);
     scenes.forEach((scene,index)=>cards.push({
@@ -4820,9 +4975,9 @@ function materializeVideoScriptRewriteCards(node, result, preparedShots){
             ? `产品植入：${productPlacement || '使用我品产品图替换镜头中的产品'}`
             : '';
         cards.push(
-            {id:uid('prompt'),type:'prompt',key:`${shotId}_plan`,name:`${shotId} · 镜头脚本`,text:[String(shot?.story_beat || shot?.purpose || '').trim(),String(shot?.start_state || '').trim() ? `起始：${String(shot.start_state).trim()}` : '',String(shot?.end_state || '').trim() ? `结束：${String(shot.end_state).trim()}` : '',productLine,String(shot?.continuity_lock || '').trim() ? `连续性：${String(shot.continuity_lock).trim()}` : ''].filter(Boolean).join('\n') || '未返回镜头脚本。'},
-            {id:uid('prompt'),type:'prompt',key:`${shotId}_first_frame`,name:`${shotId} · 9:16 首帧 · Image2 提示词`,text:videoScriptFirstFramePrompt(shot?.first_frame_instruction)},
-            {id:uid('prompt'),type:'prompt',key:`${shotId}_seedance`,name:`${shotId} · Seedance 视频提示词`,text:compactSeedancePrompt(shot) || '未返回视频提示词。'}
+            {id:uid('prompt'),type:'prompt',key:`${shotId}_plan`,shotSceneId:String(shot?.scene_id || '').trim(),shotCharacterIds:Array.isArray(shot?.character_ids) ? shot.character_ids.map(item=>String(item || '').trim()).filter(Boolean) : [],productRequired:videoScriptShotNeedsProductReference(shot),name:`${shotId} · 镜头脚本`,text:[String(shot?.story_beat || shot?.purpose || '').trim(),String(shot?.start_state || '').trim() ? `起始：${String(shot.start_state).trim()}` : '',String(shot?.end_state || '').trim() ? `结束：${String(shot.end_state).trim()}` : '',productLine,String(shot?.continuity_lock || '').trim() ? `连续性：${String(shot.continuity_lock).trim()}` : ''].filter(Boolean).join('\n') || '未返回镜头脚本。'},
+            {id:uid('prompt'),type:'prompt',key:`${shotId}_first_frame`,shotSceneId:String(shot?.scene_id || '').trim(),shotCharacterIds:Array.isArray(shot?.character_ids) ? shot.character_ids.map(item=>String(item || '').trim()).filter(Boolean) : [],productRequired:videoScriptShotNeedsProductReference(shot),name:`${shotId} · 9:16 首帧 · Image2 提示词`,text:videoScriptFirstFramePrompt(shot?.first_frame_instruction)},
+            {id:uid('prompt'),type:'prompt',key:`${shotId}_seedance`,shotSceneId:String(shot?.scene_id || '').trim(),shotCharacterIds:Array.isArray(shot?.character_ids) ? shot.character_ids.map(item=>String(item || '').trim()).filter(Boolean) : [],productRequired:videoScriptShotNeedsProductReference(shot),name:`${shotId} · Seedance 视频提示词`,text:compactSeedancePrompt(shot) || '未返回视频提示词。'}
         );
     });
     const sceneImageNameForShot=shotId=>{
@@ -4837,9 +4992,9 @@ function materializeVideoScriptRewriteCards(node, result, preparedShots){
         const shotId=videoScriptRewriteShotId(card);
         const shot=outputById.get(String(shotId || '')) || {};
         let referenceGuide={inputs:[]};
-        if(key==='rewritten_script') referenceGuide.output='仿写脚本 · 文字素材';
-        else if(key==='character_profile') referenceGuide.output='人物设定 · 文字素材';
-        else if(key==='character_turnaround') referenceGuide.output='人物三视图图 · 供后续全部镜头使用';
+        if(key==='rewritten_script') referenceGuide.output=`${scriptName} · 文字素材`;
+        else if(key==='character_profile' || key.startsWith('character_') && key.endsWith('_profile')) referenceGuide.output='人物设定 · 文字素材';
+        else if(key==='character_turnaround' || key.startsWith('character_') && key.endsWith('_turnaround')) referenceGuide.output='人物三视图图 · 供后续相关镜头使用';
         else if(key.startsWith('scene_')) referenceGuide.output=`${key.slice('scene_'.length) || 'S01'} · 场景设定图`;
         else if(shotId && key.endsWith('_plan')) referenceGuide.output=`${shotId} · 镜头执行说明`;
         else if(shotId && key.endsWith('_first_frame')){
@@ -4865,7 +5020,7 @@ function materializeVideoScriptRewriteCards(node, result, preparedShots){
                 output:`${shotId} · 视频片段`
             };
         }
-        card.videoScriptRewrite={...(card.videoScriptRewrite || {}),runId,sourceNodeId:node.id,role:card.key,shotId,referenceGuide};
+        card.videoScriptRewrite={...(card.videoScriptRewrite || {}),runId,sourceNodeId:node.id,role:card.key,shotId,characterId:String(card.characterId || '').trim(),sceneId:String(card.shotSceneId || shot?.scene_id || '').trim(),characterIds:Array.isArray(card.shotCharacterIds) ? card.shotCharacterIds : [],productRequired:Boolean(card.productRequired),referenceGuide};
         nodes.push(card);
     });
     const layout=layoutVideoScriptRewriteSections(node,runId,cards,{baseX,baseY});
@@ -4873,6 +5028,184 @@ function materializeVideoScriptRewriteCards(node, result, preparedShots){
     const run={runId,createdAt:Date.now(),groupId:layout.groupIds[0] || '',groupIds:layout.groupIds,globalCardIds:layout.cardIds,shotCount:orderedShots.length};
     node.videoScriptRewriteRuns=[...(node.videoScriptRewriteRuns || []),run].slice(-12);
     return layout.groupIds.map(groupId=>({group_id:groupId,global_card_ids:layout.cardIds}));
+}
+function scriptProductionLatestRun(node){
+    const runs=Array.isArray(node?.videoScriptRewriteRuns) ? node.videoScriptRewriteRuns : [];
+    return [...runs].reverse().find(run=>Array.isArray(run?.globalCardIds) && run.globalCardIds.length) || null;
+}
+function scriptProductionRunCards(node, runId){
+    return nodes.filter(item=>item?.type==='prompt'
+        && item?.videoScriptRewrite?.sourceNodeId===node?.id
+        && item?.videoScriptRewrite?.runId===runId);
+}
+function scriptProductionImageConfig(){
+    const providerId=imageApiProviders()[0]?.id || '';
+    const model=allImageModels(providerId)[0] || '';
+    return {providerId,model};
+}
+function scriptProductionTaskNode(title, point, metadata={}){
+    const {providerId,model}=scriptProductionImageConfig();
+    return {
+        id:uid('gen'),type:'generator',title,x:Number(point?.x || 0),y:Number(point?.y || 0),w:390,
+        apiProvider:providerId,model,ratio:'portrait43',resolution:defaultApiImageResolution(model),quality:'auto',count:1,
+        customRatio:'',customSize:'',customRatioWidth:'',customRatioHeight:'',customWidth:'',customHeight:'',inputs:[],
+        scriptProduction:{...metadata}
+    };
+}
+function scriptProductionExistingExecution(node, runId){
+    const execution=node?.scriptProductionExecution;
+    return execution && execution.runId===runId ? execution : null;
+}
+function scriptProductionProductReferenceNode(node, execution, point){
+    const ref=videoAnalysisProductRefs(node)[0] || null;
+    if(!ref?.url) return {node:null,reference:null};
+    const current=execution?.productReferenceId ? nodes.find(item=>item?.id===execution.productReferenceId) : null;
+    if(current?.type==='image' && current.url) return {node:current,reference:ref};
+    const image={
+        id:uid('img'),type:'image',x:Number(point?.x || 0),y:Number(point?.y || 0),w:220,
+        url:ref.url,name:ref.name || '我品产品图',role:'own_product_reference',
+        scriptProduction:{sourceNodeId:node.id,runId:execution?.runId || '',role:'own_product_reference'}
+    };
+    nodes.push(image);
+    return {node:image,reference:ref};
+}
+function scriptProductionGeneratedImages(node){
+    return generatedImageRefs(node).filter(ref=>ref?.kind==='image' && ref?.url);
+}
+function scriptProductionExecutionSummary(node){
+    const execution=node?.scriptProductionExecution;
+    if(!execution) return {ready:false,text:'先生成制片包，再创建可执行任务。'};
+    const materialIds=[...(execution.characterTaskIds ? Object.values(execution.characterTaskIds) : []),...(execution.sceneTaskIds ? Object.values(execution.sceneTaskIds) : [])];
+    const firstFrameIds=Object.values(execution.firstFrameTaskByShot || {});
+    const videoIds=Object.values(execution.videoTaskByShot || {});
+    const done=list=>list.filter(id=>scriptProductionGeneratedImages(nodes.find(item=>item?.id===id)).length).length;
+    const videoDone=videoIds.filter(id=>generatedImageRefs(nodes.find(item=>item?.id===id)).some(ref=>ref.kind==='video')).length;
+    return {
+        ready:true,
+        text:`基础素材 ${done(materialIds)}/${materialIds.length} · 首帧 ${done(firstFrameIds)}/${firstFrameIds.length} · 成片 ${videoDone}/${videoIds.length}`,
+        materialTotal:materialIds.length,firstFrameTotal:firstFrameIds.length,videoTotal:videoIds.length
+    };
+}
+function scriptProductionFocusExecution(nodeId){
+    const source=nodes.find(item=>item?.id===nodeId);
+    const execution=source?.scriptProductionExecution;
+    if(!source || !execution || !board) return false;
+    const ids=[
+        execution.materialGroupId,...(execution.firstFrameGroupIds || []),...(execution.videoGroupIds || []),
+        execution.productReferenceId,...Object.values(execution.characterTaskIds || {}),...Object.values(execution.sceneTaskIds || {}),
+        ...Object.values(execution.firstFrameTaskByShot || {}),...Object.values(execution.videoTaskByShot || {})
+    ].filter(id=>nodes.some(item=>item?.id===id));
+    if(!ids.length) return false;
+    const targets=ids.map(id=>nodes.find(item=>item?.id===id)).filter(Boolean);
+    const rects=targets.map(estimatedNodeRect);
+    const minX=Math.min(...rects.map(rect=>rect.x)); const minY=Math.min(...rects.map(rect=>rect.y));
+    const maxX=Math.max(...rects.map(rect=>rect.x+rect.w)); const maxY=Math.max(...rects.map(rect=>rect.y+rect.h));
+    const screen=board.getBoundingClientRect(); const padding=96;
+    viewport.scale=Math.max(.28,Math.min(.9,(screen.width-40)/(maxX-minX+padding*2),(screen.height-40)/(maxY-minY+padding*2)));
+    selected.clear(); ids.forEach(id=>selected.add(id));
+    centerViewportOnWorldPoint({x:(minX+maxX)/2,y:(minY+maxY)/2}); render(); scheduleViewportSave();
+    return true;
+}
+function createScriptProductionMaterialTasks(nodeId){
+    const node=nodes.find(item=>item?.id===nodeId);
+    if(!isScriptProductionNode(node)) return null;
+    const run=scriptProductionLatestRun(node);
+    if(!run){ alert('请先运行“生成制片包”，得到人物、场景与镜头提示词。'); return null; }
+    const existing=scriptProductionExistingExecution(node,run.runId);
+    if(existing?.materialTaskIds?.length){
+        scriptProductionFocusExecution(nodeId);
+        return existing;
+    }
+    const cards=scriptProductionRunCards(node,run.runId);
+    const characterPrompts=cards.filter(card=>String(card?.videoScriptRewrite?.role || '').endsWith('_turnaround'));
+    const scenePrompts=cards.filter(card=>String(card?.videoScriptRewrite?.role || '').startsWith('scene_'));
+    const firstFramePrompts=cards.filter(card=>String(card?.videoScriptRewrite?.role || '').endsWith('_first_frame'));
+    if(!firstFramePrompts.length){ alert('制片包中没有镜头首帧提示词，无法创建素材任务。'); return null; }
+    pushUndo();
+    const outputGroups=(run.groupIds || []).map(id=>nodes.find(item=>item?.id===id)).filter(Boolean);
+    const outputRight=Math.max(Number(node.x || 0)+Number(node.w || 470),...outputGroups.map(group=>Number(group.x || 0)+Number(group.w || 0)));
+    const baseX=outputRight+110;
+    const baseY=Number(node.y || 0);
+    const execution={
+        runId:run.runId,createdAt:Date.now(),materialTaskIds:[],characterTaskIds:{},sceneTaskIds:{},
+        firstFrameTaskByShot:{},firstFrameGroupIds:[],videoTaskByShot:{},videoGroupIds:[]
+    };
+    const materialItems=[];
+    let cursorY=baseY;
+    characterPrompts.forEach((card,index)=>{
+        const characterId=String(card?.videoScriptRewrite?.characterId || `P${index+1}`).trim() || `P${index+1}`;
+        const task=scriptProductionTaskNode(`${characterId} · 人物三视图`,{x:baseX,y:cursorY},{runId:run.runId,sourceNodeId:node.id,role:'character_turnaround',characterId,promptCardId:card.id});
+        nodes.push(task); connections.push(connectionRecord(card.id,task.id));
+        execution.characterTaskIds[characterId]=task.id; execution.materialTaskIds.push(task.id); materialItems.push(task.id); cursorY+=246;
+    });
+    scenePrompts.forEach((card,index)=>{
+        const sceneId=String(card?.videoScriptRewrite?.role || card?.key || `scene_${index+1}`).replace(/^scene_/,'').trim() || `S${index+1}`;
+        const task=scriptProductionTaskNode(`${sceneId} · 场景设定`,{x:baseX,y:cursorY},{runId:run.runId,sourceNodeId:node.id,role:'scene',sceneId,promptCardId:card.id});
+        task.ratio='portrait43'; nodes.push(task); connections.push(connectionRecord(card.id,task.id));
+        execution.sceneTaskIds[sceneId]=task.id; execution.materialTaskIds.push(task.id); materialItems.push(task.id); cursorY+=246;
+    });
+    const materialGroup={id:uid('grp'),type:'group',x:baseX-24,y:baseY-54,w:438,h:Math.max(240,cursorY-baseY+22),title:'剧本制片 · 基础素材生成',items:materialItems,scriptProduction:{runId:run.runId,sourceNodeId:node.id,role:'material_tasks'}};
+    nodes.push(materialGroup); execution.materialGroupId=materialGroup.id;
+    const product=scriptProductionProductReferenceNode(node,execution,{x:baseX,y:cursorY+68});
+    if(product.node){
+        execution.productReferenceId=product.node.id;
+        materialGroup.items.push(product.node.id); materialGroup.h+=260;
+        connections.push(connectionRecord(node.id,product.node.id));
+    }
+    let frameY=baseY;
+    firstFramePrompts.forEach((card,index)=>{
+        const meta=card.videoScriptRewrite || {};
+        const shotId=String(meta.shotId || videoScriptRewriteShotId(card) || `V01-S${index+1}`).trim();
+        const sceneTaskId=execution.sceneTaskIds[String(meta.sceneId || '').trim()] || Object.values(execution.sceneTaskIds)[0] || '';
+        const requestedCast=Array.isArray(meta.characterIds) ? meta.characterIds : [];
+        const characterTaskIds=requestedCast.map(id=>execution.characterTaskIds[String(id).trim()]).filter(Boolean);
+        const fallbackCharacter=Object.values(execution.characterTaskIds)[0] || '';
+        const castTaskIds=characterTaskIds.length ? characterTaskIds : (fallbackCharacter ? [fallbackCharacter] : []);
+        const requiredGeneratedInputs=[...castTaskIds,sceneTaskId].filter(Boolean);
+        const sources=[card.id,...requiredGeneratedInputs];
+        if(meta.productRequired && product.node) sources.push(product.node.id);
+        const task=scriptProductionTaskNode(`${shotId} · 9:16 首帧`,{x:baseX+500,y:frameY},{
+            runId:run.runId,sourceNodeId:node.id,role:'first_frame',shotId,sceneId:String(meta.sceneId || ''),
+            promptCardId:card.id,sceneTaskId,characterTaskIds:castTaskIds,productRequired:Boolean(meta.productRequired),requiredGeneratedInputs,
+            referenceInstruction:`参考图顺序：${castTaskIds.length ? '人物三视图用于锁定人物身份与服装；' : ''}${sceneTaskId ? '场景设定图用于锁定环境、光线与色调；' : ''}${meta.productRequired && product.node ? '我品产品图仅用于锁定产品包装、颜色、比例与材质；' : ''}不要转移任何参考图中的文字、品牌或价格。`
+        });
+        task.ratio='story'; nodes.push(task); sources.forEach(sourceId=>connections.push(connectionRecord(sourceId,task.id)));
+        const group={id:uid('grp'),type:'group',x:task.x-24,y:task.y-54,w:438,h:310,title:`${shotId} · 首帧素材任务`,items:[task.id],scriptProduction:{runId:run.runId,sourceNodeId:node.id,role:'first_frame_task',shotId}};
+        nodes.push(group); execution.firstFrameTaskByShot[shotId]=task.id; execution.firstFrameGroupIds.push(group.id); frameY+=350;
+    });
+    node.scriptProductionExecution=execution;
+    scheduleSave(); render();
+    return execution;
+}
+function createScriptProductionVideoTasks(nodeId){
+    const node=nodes.find(item=>item?.id===nodeId);
+    if(!isScriptProductionNode(node)) return null;
+    const run=scriptProductionLatestRun(node);
+    if(!run) { alert('请先运行“生成制片包”。'); return null; }
+    let execution=scriptProductionExistingExecution(node,run.runId);
+    if(!execution?.firstFrameTaskByShot || !Object.keys(execution.firstFrameTaskByShot).length) execution=createScriptProductionMaterialTasks(nodeId);
+    if(!execution) return null;
+    if(Object.keys(execution.videoTaskByShot || {}).length){ scriptProductionFocusExecution(nodeId); return execution; }
+    const cards=scriptProductionRunCards(node,run.runId);
+    const promptByShot=new Map(cards.filter(card=>String(card?.videoScriptRewrite?.role || '').endsWith('_seedance')).map(card=>[String(card?.videoScriptRewrite?.shotId || videoScriptRewriteShotId(card)).trim(),card]));
+    pushUndo();
+    Object.entries(execution.firstFrameTaskByShot || {}).forEach(([shotId,firstFrameTaskId],index)=>{
+        const firstFrameTask=nodes.find(item=>item?.id===firstFrameTaskId);
+        const prompt=promptByShot.get(shotId);
+        if(!firstFrameTask || !prompt) return;
+        const task={
+            id:uid('gemini-video'),type:'gemini-web-video',x:Number(firstFrameTask.x || 0)+500,y:Number(firstFrameTask.y || 0),w:420,
+            geminiAccount:'A',geminiStatus:'draft',geminiDuration:8,geminiAspectRatio:'9:16',geminiBrief:'',
+            geminiStartRefUrl:'',geminiEndRefUrl:'',geminiHandoffId:'',geminiHandoffToken:'',geminiHandoffStatus:'',geminiHandoffDetail:'',generatedOutputs:[],
+            scriptProduction:{runId:run.runId,sourceNodeId:node.id,role:'video_task',shotId,firstFrameTaskId,promptCardId:prompt.id,sequenceIndex:index+1}
+        };
+        nodes.push(task); connections.push(connectionRecord(firstFrameTask.id,task.id),connectionRecord(prompt.id,task.id));
+        const group={id:uid('grp'),type:'group',x:task.x-24,y:task.y-54,w:468,h:390,title:`${shotId} · 成片任务`,items:[task.id],scriptProduction:{runId:run.runId,sourceNodeId:node.id,role:'video_task',shotId}};
+        nodes.push(group); execution.videoTaskByShot[shotId]=task.id; execution.videoGroupIds.push(group.id);
+    });
+    node.scriptProductionExecution=execution;
+    scheduleSave(); render();
+    return execution;
 }
 function videoScriptRewriteCardIds(node){
     const existing=new Set(nodes.map(item=>item?.id).filter(Boolean));
@@ -5181,6 +5514,31 @@ function addVideoScriptRewriteNode(point){
         outputText:'',
         llmInputHeight:130,
         llmOutputHeight:260,
+        running:false
+    });
+}
+function addScriptProductionNode(point){
+    const p = point || defaultPoint(120, 0);
+    const defaults = videoBreakdownDefaultConfiguration();
+    return addNode({
+        id:uid('script-production'),
+        type:'llm',
+        llmPreset:'seedance_script_production',
+        x:p.x,
+        y:p.y,
+        llmProvider:defaults.providerId,
+        model:defaults.model,
+        mode:'node',
+        systemPrompt:'',
+        userInput:'请说明我品名称、真实产品素材、需要露出的镜头、必须遵守的合规边界，以及最终视频的发布场景。',
+        videoProductionScript:'',
+        chatInput:'',
+        messages:[],
+        analysisProductImages:[],
+        outputText:'',
+        llmInputHeight:140,
+        llmOutputHeight:260,
+        videoScriptRewriteRuns:[],
         running:false
     });
 }
@@ -6162,7 +6520,9 @@ function openCreateMenu(clientX, clientY){
     createMenu.querySelectorAll('.menu-btn').forEach(button => {
         const match = String(button.getAttribute('onclick') || '').match(/menuAdd\('([^']+)'\)/);
         const type = match?.[1] || '';
-        button.hidden = dataCanvas ? !dataTypes.has(type) : button.classList.contains('data-canvas-menu');
+        button.hidden = dataCanvas
+            ? !dataTypes.has(type)
+            : (button.classList.contains('data-canvas-menu') || (button.classList.contains('video-workflow-menu') && !supportsScriptProduction()));
     });
     createMenu.style.left = `${clientX}px`;
     createMenu.style.top = `${clientY}px`;
@@ -6201,7 +6561,8 @@ function linkCreateOptions(state){
                     {type:'llm', label:'LLM', icon:'message-square-text'},
                     {type:'hermes-agent', label:'Hermes', icon:'briefcase-business'},
                     {type:'videoAnalysis', label:'Seedance 2.0 视频拆解', icon:'scan-video'},
-                    ...(supportsVideoScriptRewrite() ? [{type:'videoScriptRewrite', label:'视频脚本分析与仿写', icon:'script'}] : [])
+                    ...(supportsVideoScriptRewrite() ? [{type:'videoScriptRewrite', label:'视频脚本分析与仿写', icon:'script'}] : []),
+                    ...(supportsScriptProduction() ? [{type:'scriptProduction', label:'剧本制片', icon:'clapperboard'}] : [])
                 ])
             ];
         }
@@ -6317,6 +6678,8 @@ function openImageNodeMenu(nodeId, clientX, clientY){
     imageNodeMenu.innerHTML = `
         ${canPreview ? `<button class="menu-btn" data-image-preview="${escapeAttr(nodeId)}"><i data-lucide="eye" class="w-4 h-4"></i><span>预览</span></button>` : ''}
         ${canEdit ? `<button class="menu-btn" data-image-edit="${escapeAttr(nodeId)}"><i data-lucide="pencil" class="w-4 h-4"></i><span>编辑</span></button>` : ''}
+        ${canEdit ? `<button class="menu-btn" data-image-text-replace="${escapeAttr(nodeId)}"><i data-lucide="text-cursor-input" class="w-4 h-4"></i><span>AI 识别改字</span></button>` : ''}
+        ${canEdit ? `<button class="menu-btn" data-image-upscale="${escapeAttr(nodeId)}"><i data-lucide="maximize-2" class="w-4 h-4"></i><span>一键超清 2K</span></button>` : ''}
         ${canEdit ? `<button class="menu-btn" data-image-detail-slice="${escapeAttr(nodeId)}"><i data-lucide="scissors" class="w-4 h-4"></i><span>\u5207\u5206\u8be6\u60c5\u957f\u56fe</span></button>` : ''}
         <button class="menu-btn" data-image-replace="${escapeAttr(nodeId)}"><i data-lucide="image-plus" class="w-4 h-4"></i><span>替换</span></button>
         ${canEdit ? `<button class="menu-btn" data-image-save-library="${escapeAttr(nodeId)}"><i data-lucide="folder-input" class="w-4 h-4"></i><span>\u4fdd\u5b58\u5230\u7d20\u6750\u5e93</span></button>` : ''}
@@ -6338,6 +6701,26 @@ function openImageNodeMenu(nodeId, clientX, clientY){
             e.stopPropagation();
             closeImageNodeMenu();
             openImageEditor(nodeId);
+        };
+    }
+    const textReplaceBtn = imageNodeMenu.querySelector('[data-image-text-replace]');
+    if(textReplaceBtn){
+        textReplaceBtn.onclick = e => {
+            e.stopPropagation();
+            closeImageNodeMenu();
+            openImageAnnotationForCanvasImage(nodeId, 'text_replace');
+        };
+    }
+    const upscaleBtn = imageNodeMenu.querySelector('[data-image-upscale]');
+    if(upscaleBtn){
+        upscaleBtn.onclick = async e => {
+            e.stopPropagation();
+            closeImageNodeMenu();
+            try {
+                await queueCanvasImageUpscale({nodeId});
+            } catch(error) {
+                showErrorModal(error?.message || String(error), '一键超清失败');
+            }
         };
     }
     const sliceBtn = imageNodeMenu.querySelector('[data-image-detail-slice]');
@@ -6630,6 +7013,7 @@ function createNodeByType(type, point){
     if(type === 'hermes-agent') return addHermesAgentNode(point);
     if(type === 'videoAnalysis') return addVideoBreakdownNode(point);
     if(type === 'videoScriptRewrite' && supportsVideoScriptRewrite()) return addVideoScriptRewriteNode(point);
+    if(type === 'scriptProduction' && supportsScriptProduction()) return addScriptProductionNode(point);
     if(type === 'data-hermes-jd') return addDataHermesNode(point, 'jd');
     if(type === 'data-hermes-tmall') return addDataHermesNode(point, 'tmall');
     if(type === 'data-hermes-xiaohongshu') return addDataHermesNode(point, 'xiaohongshu');
@@ -6879,6 +7263,7 @@ function bindCanvasToolbarLayoutDropZone(zone, zoneName){
     if(type === 'data-hermes-xiaohongshu') addDataHermesNode(menuPoint, 'xiaohongshu');
     if(type === 'videoAnalysis') addVideoBreakdownNode(menuPoint);
     if(type === 'videoScriptRewrite' && supportsVideoScriptRewrite()) addVideoScriptRewriteNode(menuPoint);
+    if(type === 'scriptProduction' && supportsScriptProduction()) addScriptProductionNode(menuPoint);
     if(type === 'gemini-web-video') addGeminiWebVideoTaskNode(menuPoint);
     if(type === 'gemini-image') addGeminiImageGeneratorNode(menuPoint);
     if(type === 'generator') addGeneratorNode(menuPoint);
@@ -8512,7 +8897,7 @@ function openOpportunityTaskOrderManager(taskGroup){
     const hint=document.createElement('p'); hint.textContent='拖动任务卡调整顺序。保存后，详情图将同步为新的第 N/总数顺序，并更新其提示词中的上下文提示；不会覆盖既有生图结果。'; hint.style.cssText='margin:6px 0 14px;color:#667085;font-size:12px;line-height:1.55';
     const list=document.createElement('div'); list.style.cssText='display:flex;flex-direction:column;gap:7px';
     const summary=document.createElement('div'); summary.style.cssText='margin-top:11px;padding:9px 11px;border-radius:8px;background:#eef4ff;color:#344054;font-size:12px;line-height:1.45';
-    const taskLabel=task=>({main_square:'主图方图',main_long:'主图长图',sku:'SKU 图',detail:'详情图',annotation_edit:'圈选修改'}[task?.data?.taskType] || '生图任务');
+    const taskLabel=task=>({main_square:'主图方图',main_long:'主图长图',sku:'SKU 图',detail:'详情图',annotation_edit:'圈选修改',text_replace_edit:'AI 识别改字'}[task?.data?.taskType] || '生图任务');
     const renderList=()=>{
         list.replaceChildren(); const current=order.map(id=>nodes.find(node=>node.id===id)).filter(Boolean); const detailTotal=current.filter(task=>task.data?.taskType==='detail').length;
         current.forEach((task,index)=>{
@@ -8783,29 +9168,33 @@ function createOpportunityMainLongTask(sourceTask){
     const sourceTaskId = String(output?.opportunity?.taskNodeId || context?.options?.opportunityTaskNodeId || '');
     const sourceTask = nodes.find(node => node.id === sourceTaskId && opportunityNodeKind(node) === 'image_task');
     if(!sourceTask) throw new Error('未找到该结果对应的产品机会生图任务，无法创建独立圈选修改任务。');
+    const textReplaceEdit = context?.options?.mode === 'text_replace';
+    const editLabel = textReplaceEdit ? 'AI 识别改字' : '圈选修改';
     const rawReferences = Array.isArray(payload?.reference_images) ? payload.reference_images.filter(item => item?.url) : [];
-    if(!rawReferences.length) throw new Error('圈选修改缺少原图或标注辅助图。');
+    if(!rawReferences.length) throw new Error(`${editLabel}缺少原图或标注辅助图。`);
     const baseX = Number(sourceTask.x || 0) + 500;
     const baseY = Number(sourceTask.y || 0) + 560;
     const referenceNodes = rawReferences.map((item, index) => ({
         id:uid('img'), type:'image', x:baseX + (index % 3) * 280, y:baseY + Math.floor(index / 3) * 230,
-        url:item.url, name:item.name || (item.role === 'annotation_guide' ? '圈选标注说明图' : item.role === 'mask' ? '圈选遮罩图' : '圈选修改原图'), mediaKind:'image',
+        url:item.url, name:item.name || (item.role === 'annotation_guide' ? '圈选标注说明图' : item.role === 'mask' ? '圈选遮罩图' : `${editLabel}原图`), mediaKind:'image',
         opportunity:{annotationRole:item.role || 'reference', sourceTaskId:sourceTask.id, sourceOutputNodeId:output?.id || ''}
     }));
     const workflow = window.ProductOpportunityWorkflow;
     const task = workflow?.createNode?.('image_task', {
         x:baseX + 880, y:baseY,
-        title:`圈选修改 · ${sourceTask.title || '生图结果'}`,
+        title:`${editLabel} · ${sourceTask.title || '生图结果'}`,
         data:{
-            taskType:'annotation_edit', sequence:Math.max(1, Number(sourceTask.data?.sequence) || 1), dimensions:String(sourceTask.data?.dimensions || '1440×1440'),
+            taskType:textReplaceEdit ? 'text_replace_edit' : 'annotation_edit', sequence:Math.max(1, Number(sourceTask.data?.sequence) || 1), dimensions:String(sourceTask.data?.dimensions || '1440×1440'),
             linkId:String(sourceTask.data?.linkId || ''), model:OPPORTUNITY_IMAGE_MODEL, count:1,
             requiresOwnProductRef:Boolean(sourceTask.data?.requiresOwnProductRef), ownProductReferenceIds:String(sourceTask.data?.ownProductReferenceIds || ''),
             referenceNodeIds:referenceNodes.map(node => node.id).join(','), parentTaskId:sourceTask.data?.taskId || sourceTask.id,
-            prompt:`基于原图进行圈选局部修改；未圈选区域、产品外观、包装和已确认信息应保持一致。\n\n圈选修改要求：${String(payload?.prompt || '').trim()}\n\n原任务提示词：${String(sourceTask.data?.prompt || '').trim()}`,
-            annotation:{sourceOutputNodeId:output?.id || '', sourceUrl:String(context?.source?.url || ''), guideUrl:String(context?.guide?.url || ''), maskUrl:String(context?.mask?.url || ''), annotations:Array.isArray(context?.annotations) ? context.annotations : []}
+            prompt:textReplaceEdit
+                ? `基于原图进行 AI 识别改字；仅替换已圈选文字，所有未选区必须保持原图像素不变。\n\n改字要求：${String(payload?.prompt || '').trim()}`
+                : `基于原图进行圈选局部修改；未圈选区域、产品外观、包装和已确认信息应保持一致。\n\n圈选修改要求：${String(payload?.prompt || '').trim()}\n\n原任务提示词：${String(sourceTask.data?.prompt || '').trim()}`,
+            annotation:{editMode:textReplaceEdit ? 'text_replace' : 'annotation_edit', sourceOutputNodeId:output?.id || '', sourceUrl:String(context?.source?.url || ''), guideUrl:String(context?.guide?.url || ''), maskUrl:String(context?.mask?.url || ''), annotations:Array.isArray(context?.annotations) ? context.annotations : [], textRegions:Array.isArray(payload?.text_regions) ? payload.text_regions : [], directApiPayload:textReplaceEdit ? {edit_mode:'text_replace',source_url:String(payload?.source_url || context?.source?.url || ''),text_regions:Array.isArray(payload?.text_regions) ? payload.text_regions : []} : null}
         }
     });
-    if(!task) throw new Error('无法创建圈选修改任务卡。');
+    if(!task) throw new Error(`无法创建${editLabel}任务卡。`);
     pushUndo();
     nodes.push(...referenceNodes, task);
     connections.push(connectionRecord(sourceTask.id, task.id));
@@ -8973,7 +9362,7 @@ function reviewOpportunityImage(node, url, reviewStatus){
     render(); scheduleSave();
 }let opportunityGenerationQueue = null;
 function opportunityImageTasks(){ return nodes.filter(node => opportunityNodeKind(node) === 'image_task'); }
-function opportunityQueueTaskLabel(task){ return {main_square:'主图方图',main_long:'主图长图',sku:'SKU 图',detail:'详情图',annotation_edit:'圈选修改'}[String(task?.data?.taskType || '')] || '生图任务'; }
+function opportunityQueueTaskLabel(task){ return {main_square:'主图方图',main_long:'主图长图',sku:'SKU 图',detail:'详情图',annotation_edit:'圈选修改',text_replace_edit:'AI 识别改字'}[String(task?.data?.taskType || '')] || '生图任务'; }
 function opportunityQueueTasks(mode){
     const all = opportunityImageTasks().filter(task => task.status !== 'running');
     const selectedIds = new Set([...selected].filter(id => nodes.some(node => node.id === id && opportunityNodeKind(node) === 'image_task')));
@@ -8981,7 +9370,7 @@ function opportunityQueueTasks(mode){
     if(mode === 'main') return all.filter(task => ['main_square','main_long'].includes(task.data?.taskType));
     if(mode === 'sku') return all.filter(task => task.data?.taskType === 'sku');
     if(mode === 'detail') return all.filter(task => task.data?.taskType === 'detail');
-    if(mode === 'annotation') return all.filter(task => task.data?.taskType === 'annotation_edit');
+    if(mode === 'annotation') return all.filter(task => ['annotation_edit','text_replace_edit'].includes(task.data?.taskType));
     return all;
 }
 function opportunityQueueIssue(task){
@@ -9029,7 +9418,7 @@ function opportunityExportPart(value, fallback){
     return cleaned || fallback || '未命名';
 }
 function opportunityTaskTypeLabel(task){
-    return {main_square:'主图方图', main_long:'主图长图', sku:'SKU图', detail:'详情图', annotation_edit:'圈选修改'}[String(task?.data?.taskType || '')] || '生图';
+    return {main_square:'主图方图', main_long:'主图长图', sku:'SKU图', detail:'详情图', annotation_edit:'圈选修改', text_replace_edit:'AI 识别改字'}[String(task?.data?.taskType || '')] || '生图';
 }
 function opportunityConfirmedUrls(task){
     const reviews = task?.data?.imageReviews && typeof task.data.imageReviews === 'object' ? task.data.imageReviews : {};
@@ -11852,6 +12241,7 @@ async function openOpportunityNodeSelector(sourceNode=null,nodeClass='system',po
         if(active==='system')builtins.forEach(spec=>addChoice(spec.name,spec.description,()=>{const node=addOpportunityNode(spec.kind,point);if(node){connectOpportunityCreatedNode(sourceNode,node);modal.layer.remove();}},'系统内置'));
         if(active==='system' && ['full','video-replication'].includes(workspaceProfile))addChoice('Seedance 2.0 视频拆解','视频素材可连接或上传；本地识别切镜。每个镜头输出首帧与 Seedance 提示词，视频片段仅用首帧驱动。',()=>{const node=addVideoBreakdownNode(opportunityLinkedNodePoint(sourceNode,point));if(node){connectOpportunityCreatedNode(sourceNode,node);modal.layer.remove();}},'视频分析');
         if(active==='system' && ['full','video-replication'].includes(workspaceProfile))addChoice('视频脚本分析与仿写','读取原视频镜头结构与我品资料，改写我品植入脚本；输出人物三视图、场景设定、逐镜头首帧卡与简洁视频提示词。',()=>{const node=addVideoScriptRewriteNode(opportunityLinkedNodePoint(sourceNode,point));if(node){connectOpportunityCreatedNode(sourceNode,node);modal.layer.remove();}},'视频复刻');
+        if(active==='system' && supportsScriptProduction())addChoice('剧本制片','直接粘贴或连接 Markdown 剧本；不需要原视频。按角色、场景、镜头输出 9:16 首帧与简洁视频提示词生产包。',()=>{const node=addScriptProductionNode(opportunityLinkedNodePoint(sourceNode,point));if(node){connectOpportunityCreatedNode(sourceNode,node);modal.layer.remove();}},'视频制片');
         if(active==='system')addChoice('API 生图节点','保留原画布的 API 生图能力；统一调用 GPT-Image-2，可接收提示词和图片素材。',()=>{const node=addOpportunityApiGeneratorNode(sourceNode,point);if(node)modal.layer.remove();},'原画布节点');
         if(active==='free')addChoice('自由定义节点','自行填写用途、输入要求、处理提示词和输出格式。',()=>{const node=createFreeOpportunityProcessor(sourceNode,point);if(node)modal.layer.remove();},'从空白节点开始');
         if(active==='system')nativeTools.forEach(spec=>addChoice(spec.name,spec.description,()=>createNativeTool(spec),workspaceProfile==='full'?'\u901a\u7528\u8282\u70b9':'\u4e13\u9879\u9ed8\u8ba4'));
@@ -12307,7 +12697,7 @@ function renderNode(node){
         if(node.type === 'output') openOutputNodeMenu(node.id, e.clientX, e.clientY);
         else openGeneratorNodeMenu(node.id, e.clientX, e.clientY);
     };
-    let title = node.type === 'image' ? 'Image' : node.type === 'prompt' ? (node.hermesAction ? '\u5f85\u6267\u884c\u4efb\u52a1' : 'Prompt') : node.type === 'loop' ? tr('canvas.loopNode') : node.type === 'promptGroup' ? 'Prompts' : node.type === 'group' ? 'Group' : node.type === 'detail-preview' ? '\u8be6\u60c5\u9875\u62fc\u63a5\u9884\u89c8' : node.type === 'gemini-web-video' ? 'Gemini 网页视频任务' : node.type === 'output' ? 'Output' : node.type === 'llm' ? (isVideoScriptRewriteNode(node) ? '视频脚本分析与仿写' : isVideoBreakdownNode(node) ? 'Seedance 2.0 视频拆解' : 'LLM') : node.type === 'comfy' ? 'ComfyUI' : node.type === 'ltxDirector' ? tr('canvas.ltxDirector') : node.type === 'rh' ? 'RunningHub' : node.type === 'msgen' ? tr('canvas.modelscopeGenerate') : node.type === 'video' ? tr('canvas.videoGenerateNode') : tr('canvas.apiGenerate');
+    let title = node.type === 'image' ? 'Image' : node.type === 'prompt' ? (node.hermesAction ? '\u5f85\u6267\u884c\u4efb\u52a1' : 'Prompt') : node.type === 'loop' ? tr('canvas.loopNode') : node.type === 'promptGroup' ? 'Prompts' : node.type === 'group' ? 'Group' : node.type === 'detail-preview' ? '\u8be6\u60c5\u9875\u62fc\u63a5\u9884\u89c8' : node.type === 'gemini-web-video' ? 'Gemini 网页视频任务' : node.type === 'output' ? 'Output' : node.type === 'llm' ? (isScriptProductionNode(node) ? '剧本制片' : isVideoScriptRewriteNode(node) ? '视频脚本分析与仿写' : isVideoBreakdownNode(node) ? 'Seedance 2.0 视频拆解' : 'LLM') : node.type === 'comfy' ? 'ComfyUI' : node.type === 'ltxDirector' ? tr('canvas.ltxDirector') : node.type === 'rh' ? 'RunningHub' : node.type === 'msgen' ? tr('canvas.modelscopeGenerate') : node.type === 'video' ? tr('canvas.videoGenerateNode') : node.type === 'generator' && node.localUpscale ? '一键超清 2K' : tr('canvas.apiGenerate');
     if(node.type === 'hermes-agent') title = node.title || 'Hermes \u5c97\u4f4d\u5206\u6790';
     const displayTitle = isSaimaNode(node) ? (node.title || 'Saima') : isOpportunityNode(node) ? (node.title || '产品机会节点') : node.type === 'group' && node.title ? node.title : node.type === 'image' && node.url ? nodeTitleForMedia(node) : title;
     // 失败徽章只在一键运行模式中显示，单节点失败已通过 alert 提示
@@ -14533,7 +14923,7 @@ function renderLoopBody(node){
 function renderLLMBody(node){
     const wrap = document.createElement('div');
     wrap.className = 'llm-body';
-    if(isVideoScriptRewriteNode(node)) node.mode = 'node';
+    if(isVideoScriptRewriteNode(node) || isScriptProductionNode(node)) node.mode = 'node';
     const mode = node.mode || 'node';
     node.llmProvider = resolveChatProviderId(node.llmProvider || 'comfly');
     const llmProv = node.llmProvider;
@@ -14543,17 +14933,18 @@ function renderLLMBody(node){
     const imgs = llmInputImages(node);
     const isVideoBreakdown = isVideoBreakdownNode(node);
     const isVideoScriptRewrite = isVideoScriptRewriteNode(node);
+    const isScriptProduction = isScriptProductionNode(node);
     const isVideoAnalysis = isSeedanceVideoAnalysisNode(node);
     const directVideos = isVideoAnalysis ? videoAnalysisDirectRefs(node) : [];
     // Source-video analysis remains evidence-only. In script-rewrite mode the
     // optional own-product image is stored for the later per-shot first-frame
     // cards; it is never sent to the original-video observation request.
-    const supportsVideoProductReference=isVideoBreakdown || isVideoScriptRewrite;
+    const supportsVideoProductReference=isVideoBreakdown || isVideoScriptRewrite || isScriptProduction;
     const directProducts = supportsVideoProductReference ? videoAnalysisDirectProductRefs(node) : [];
     const directCharacters = isVideoBreakdown ? videoAnalysisDirectCharacterRefs(node) : [];
     const productRefs = supportsVideoProductReference ? videoAnalysisProductRefs(node) : [];
     const characterRefs = isVideoBreakdown ? videoAnalysisCharacterRefs(node) : [];
-    const videoAnalysisTitle = isVideoScriptRewrite ? '视频脚本分析与仿写' : 'Seedance 2.0 视频拆解';
+    const videoAnalysisTitle = isScriptProduction ? '剧本制片' : (isVideoScriptRewrite ? '视频脚本分析与仿写' : 'Seedance 2.0 视频拆解');
     const videoAnalysisDescription = isVideoScriptRewrite
         ? '识别原视频镜头结构后，结合下方输入的我品信息改写脚本；输出人物三视图、场景设定、首帧卡和简洁视频提示词。'
         : '先在原视频识别切镜并导出每个镜头的首尾帧，再按镜头生成可复用 Seedance 提示词。未观察到的内容会标为待确认。';
@@ -14563,7 +14954,9 @@ function renderLLMBody(node){
     const connectedVideos = llmInputVideos(node);
     const videos = [...new Set([...connectedVideos, ...directVideos.map(item => item.url)].filter(Boolean))];
     const videoAnalysisPanel = isVideoAnalysis ? `<div style="margin:8px 0;padding:9px 10px;border:1px solid rgba(16,185,129,.28);border-radius:10px;background:rgba(16,185,129,.06);font-size:10.5px;line-height:1.5"><div style="display:flex;align-items:center;gap:6px;font-weight:800;color:#047857"><i data-lucide="scan-video" class="w-3.5 h-3.5"></i>${videoAnalysisTitle}</div><div style="color:#64748b;margin-top:3px">${videoAnalysisDescription}</div><div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:7px">${directVideos.length ? directVideos.map((item,index) => `<span style="display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:3px 6px;border-radius:6px;background:#fff;color:#334155"><i data-lucide="video" class="w-3 h-3"></i><span style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.name || 'video')}</span><button type="button" data-analysis-video-remove="${index}" title="移除" style="border:0;background:transparent;padding:0;color:#94a3b8;cursor:pointer">×</button></span>`).join('') : '<span style="color:#94a3b8">尚未上传视频，也可从左侧视频素材节点连入。</span>'}</div><button class="secondary-btn" type="button" data-analysis-video-upload style="width:100%;margin-top:8px;height:30px;font-size:11px"><i data-lucide="upload" class="w-3.5 h-3.5"></i>上传待拆解视频</button></div>` : '';
-    const videoProductNote=isVideoScriptRewrite
+    const videoProductNote=isScriptProduction
+        ? '不参与剧本文档的结构提取；后续只有需要产品露出的镜头首帧卡会带入，用于锁定我品身份。'
+        : isVideoScriptRewrite
         ? '\u4e0d\u53c2\u4e0e\u539f\u89c6\u9891\u7684\u5ba2\u89c2\u5206\u6790\u3002\u5728\u4eff\u5199\u8f93\u51fa\u4e2d\uff0c\u53ea\u6709\u9700\u8981\u4ea7\u54c1\u690d\u5165\u7684\u955c\u5934\u9996\u5e27\u5361\u4f1a\u6807\u4e3a\u5fc5\u63a5\u53c2\u8003\u3002'
         : '\u53ea\u4f5c\u4e3a\u4ea7\u54c1\u8eab\u4efd\u53c2\u8003\uff1b\u539f\u89c6\u9891\u9996\u5c3e\u5e27\u4fdd\u7559\u4e3a\u5206\u955c\u8bc1\u636e\u3002\u540e\u7eed\u751f\u6210\u65f6\u5f53\u955c\u5934\u53ef\u89c1\u4ea7\u54c1\uff0c\u7528\u6211\u54c1\u66ff\u6362\u7ade\u54c1\u4ea7\u54c1\u3002';
     const videoProductPanel = supportsVideoProductReference ? `<div style="margin:-1px 0 8px;padding:8px 10px;border:1px solid rgba(37,99,235,.22);border-radius:10px;background:rgba(37,99,235,.045);font-size:10.5px;line-height:1.45"><div style="font-weight:800;color:#1d4ed8">\u6211\u54c1\u4ea7\u54c1\u56fe\uff08\u53ef\u9009\uff09</div><div style="color:#64748b;margin-top:2px">${videoProductNote}</div><div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:6px">${directProducts.length ? directProducts.map(item=>`<span style="display:inline-flex;align-items:center;gap:5px;padding:3px 6px;border-radius:6px;background:#fff;color:#334155"><img src="${escapeAttr(item.url)}" alt="" style="width:22px;height:22px;border-radius:4px;object-fit:cover;border:1px solid #e2e8f0"><span style="max-width:135px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(item.name || 'product')}</span><button type="button" data-analysis-product-remove title="\u79fb\u9664" style="border:0;background:transparent;padding:0;color:#94a3b8;cursor:pointer">\u00d7</button></span>`).join('') : '<span style="color:#94a3b8">\u5c1a\u672a\u8bbe\u7f6e\u6211\u54c1\u4ea7\u54c1\u56fe</span>'}${!directProducts.length && productRefs.length ? '<span style="color:#2563eb">\u5df2\u901a\u8fc7\u8fde\u7ebf\u63a5\u5165 1 \u5f20\u4ea7\u54c1\u56fe</span>' : ''}<button class="secondary-btn" type="button" data-analysis-product-upload style="height:27px;margin-left:auto;font-size:10.5px">\u9009\u62e9\u6211\u54c1\u4ea7\u54c1\u56fe</button></div></div>` : '';
@@ -15131,6 +15524,10 @@ function startNewHermesSession(nodeId){
     }
 }
 function renderLLMNodePane(container, node){
+    if(isScriptProductionNode(node)){
+        renderScriptProductionPane(container, node);
+        return;
+    }
     if(isVideoScriptRewriteNode(node)){
         renderVideoScriptRewritePane(container, node);
         return;
@@ -15181,8 +15578,61 @@ function renderLLMNodePane(container, node){
         };
     }
 }
+function renderScriptProductionPane(container, node){
+    const connectedScript=String(llmInputText(node) || '').trim();
+    const scriptValue=connectedScript || String(node.videoProductionScript || '');
+    const scriptReadonly=Boolean(connectedScript);
+    const inputHeight=Math.max(170, Number(node.llmInputHeight || 260));
+    const outputHeight=Math.max(120, Number(node.llmOutputHeight || 260));
+    const hasOutput=String(node.outputText || '').trim().length > 0;
+    const latestRun=scriptProductionLatestRun(node);
+    const execution=scriptProductionExecutionSummary(node);
+    const hasProductionRun=Boolean(latestRun);
+    container.innerHTML=`
+        <div class="llm-pane-label">剧本原文${scriptReadonly ? ' <span style="font-size:9px;opacity:.55;font-weight:600;text-transform:none;letter-spacing:0">（来自连接）</span>' : ''}</div>
+        <div style="margin:-3px 0 7px;color:#64748b;font-size:10.5px;line-height:1.48">粘贴 Markdown / 文本剧本，或连接文字、Markdown 素材卡。此入口不需要先上传原视频。</div>
+        <textarea class="llm-input-area script-production-source" style="height:${inputHeight}px;flex:0 0 ${inputHeight}px" ${scriptReadonly ? 'readonly' : ''} placeholder="粘贴完整剧本：建议包含镜头编号、时长、人物、场景、动作、台词与合规边界。">${escapeHtml(scriptValue)}</textarea>
+        <div class="llm-pane-label" style="margin-top:10px">制片要求与我品资料</div>
+        <textarea class="llm-input-area script-production-brief" style="height:92px;flex:0 0 92px" placeholder="填写我品名称、核心卖点、需要植入的镜头、禁用表达；不填写则仅提取原剧本生产包。">${escapeHtml(node.userInput || '')}</textarea>
+        <div style="margin:7px 0;color:#64748b;font-size:10px;line-height:1.45">可在节点顶部选择“我品产品图”。它只会被标记到需要产品露出的首帧生成卡，不会干扰剧本结构提取。</div>
+        <div class="gen-run-row mt-2"><button class="llm-run" data-script-production-run ${node.running ? 'disabled' : ''}><i data-lucide="clapperboard" class="w-4 h-4"></i>${node.running ? '制片处理中' : '生成制片包'}</button></div>
+        <div class="llm-pane-label" style="margin-top:10px">最新结果</div>
+        <div class="llm-output-wrap" style="height:${outputHeight}px;flex:0 0 ${outputHeight}px"><div class="llm-output llm-result-output">${escapeHtml(hasOutput ? node.outputText : '运行后会按角色、场景与镜头分组生成：人物三视图提示词、场景提示词、每镜头 9:16 首帧提示词和简洁视频提示词。')}</div></div>
+        <div class="script-production-actions" style="margin-top:10px;padding:10px;border:1px solid rgba(37,99,235,.16);border-radius:10px;background:rgba(37,99,235,.035)">
+            <div style="font-size:11px;font-weight:800;color:#1e3a5f">制片执行区</div>
+            <div style="margin:3px 0 8px;color:#64748b;font-size:10px;line-height:1.45">${escapeHtml(execution.text)}。先创建任务；人物/场景素材完成后，才能运行对应镜头首帧。成片任务会按镜头连接首帧与视频提示词。</div>
+            <div class="gen-run-row" style="gap:7px;flex-wrap:wrap">
+                <button class="secondary-btn" type="button" data-script-production-materials ${(!hasProductionRun || node.running) ? 'disabled' : ''}>1. 创建素材任务</button>
+                <button class="secondary-btn" type="button" data-script-production-videos ${(!hasProductionRun || node.running) ? 'disabled' : ''}>2. 创建镜头成片任务</button>
+                <button class="secondary-btn" type="button" data-script-production-focus ${(!execution.ready) ? 'disabled' : ''}>查看执行区</button>
+            </div>
+        </div>
+        ${retryBarHtml(node)}
+    `;
+    const script=container.querySelector('.script-production-source');
+    const brief=container.querySelector('.script-production-brief');
+    bindScrollableText(script);
+    bindScrollableText(brief);
+    bindScrollableText(container.querySelector('.llm-result-output'));
+    if(!scriptReadonly) script.oninput=event=>{node.videoProductionScript=event.target.value;scheduleSave();};
+    brief.oninput=event=>{node.userInput=event.target.value;scheduleSave();};
+    const run=container.querySelector('[data-script-production-run]');
+    run.onmousedown=event=>event.stopPropagation();
+    run.onclick=event=>{event.stopPropagation();void runLLMNode(node.id);};
+    const materials=container.querySelector('[data-script-production-materials]');
+    materials.onmousedown=event=>event.stopPropagation();
+    materials.onclick=event=>{event.stopPropagation();createScriptProductionMaterialTasks(node.id);};
+    const videos=container.querySelector('[data-script-production-videos]');
+    videos.onmousedown=event=>event.stopPropagation();
+    videos.onclick=event=>{event.stopPropagation();createScriptProductionVideoTasks(node.id);};
+    const focus=container.querySelector('[data-script-production-focus]');
+    focus.onmousedown=event=>event.stopPropagation();
+    focus.onclick=event=>{event.stopPropagation();if(!scriptProductionFocusExecution(node.id)) alert('暂未创建可执行任务。');};
+}
 function renderVideoScriptRewritePane(container, node){
     const analysisReady=Boolean(node.videoScriptAnalysis && Array.isArray(node.videoScriptAnalysis.shots));
+    const analysisProgress=node.videoAnalysisProgress && node.videoAnalysisProgress.phase==='analysis' ? node.videoAnalysisProgress : null;
+    const progressText=seedanceVideoProgressText(analysisProgress);
     const inputHeight=Math.max(100, Number(node.llmInputHeight || 130));
     const outputHeight=Math.max(120, Number(node.llmOutputHeight || 260));
     const shotCount=Array.isArray(node.videoScriptAnalysis?.shots) ? node.videoScriptAnalysis.shots.length : 0;
@@ -15193,6 +15643,7 @@ function renderVideoScriptRewritePane(container, node){
     container.innerHTML=`
         <div class="llm-pane-label">\u539f\u89c6\u9891\u811a\u672c\u5206\u6790</div>
         <div style="padding:9px 10px;border:1px solid rgba(16,185,129,.26);border-radius:9px;background:rgba(16,185,129,.055);font-size:10.5px;line-height:1.5;color:#475569">${status}</div>
+        ${progressText && !analysisReady ? `<div style="margin-top:7px;padding:7px 9px;border:1px solid rgba(37,99,235,.20);border-radius:8px;background:rgba(37,99,235,.045);font-size:10px;line-height:1.45;color:#1d4ed8">分批分析进度：${escapeHtml(progressText)}。已完成批次会保留；若上游中断，再次点击即可继续。</div>` : ''}
         <div class="gen-run-row mt-2">
             <button class="llm-run" data-video-script-analyse ${node.running ? 'disabled' : ''}><i data-lucide="scan-video" class="w-4 h-4"></i>${node.running ? '\u5904\u7406\u4e2d' : analysisReady ? '\u91cd\u65b0\u5206\u6790\u539f\u89c6\u9891' : '\u5206\u6790\u539f\u89c6\u9891'}</button>
             ${analysisReady ? '<button class="secondary-btn" type="button" data-video-script-focus>\u67e5\u770b\u5206\u6790\u7d20\u6750</button>' : ''}
@@ -15422,6 +15873,23 @@ function renderGeneratorBody(node){
     wrap.className = 'generator-body';
     const inputSources = generatorSources(node);
     const ordered = orderedSources(node, inputSources);
+    if(node.localUpscale){
+        const source = ordered.flatMap(item => item.refs || []).find(ref => ref?.url) || null;
+        const status = node.running
+            ? '正在使用 SeedVR2 进行 AI 超分修复…'
+            : node.runStatus === 'done'
+                ? '已生成独立 AI 超清素材卡'
+                : node.runStatus === 'failed'
+                    ? '超清任务失败，可从原图重新执行'
+                    : '恢复真实细节并保留原始构图';
+        wrap.innerHTML = `
+            <div class="text-[11px] leading-5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-2 mb-2 text-blue-800">SeedVR2 AI 超清：恢复可见细节并抑制压缩噪点；保留构图、文字与主体。模型不可用时会明确失败，不再输出插值放大图。</div>
+            ${source?.url ? `<div class="generator-local-upscale-source">${canvasPreviewImgHtml(source.url, 256, 'alt="upscale source"')}<span>${escapeHtml(source.name || '原图')}</span></div>` : ''}
+            <div class="text-[12px] font-semibold text-slate-700 mb-2">${escapeHtml(status)}</div>
+            <div class="text-[11px] text-slate-500">目标：AI 超分至 2K · 不裁切 · 新素材不覆盖原图</div>
+        `;
+        return wrap;
+    }
     const mediaInputs = ordered.filter(src => src.refs?.some(ref => ['image','video','audio'].includes(mediaKindForRef(ref))));
     const promptInputs = ordered.filter(src => src.prompt && !src.refs?.length);
     const isGeminiCliImageNode = Boolean(node.geminiCliImageNode);
@@ -18406,6 +18874,15 @@ async function runGenerator(genId, opts={}){
     const gen = nodes.find(n => n.id === genId);
     if(isSaimaGenerator(gen)) return runSaimaGenerator(gen, opts);
     if(!gen || (gen.running && !opts.cascade)) return;
+    const requiredGeneratedInputs=Array.isArray(gen?.scriptProduction?.requiredGeneratedInputs)
+        ? gen.scriptProduction.requiredGeneratedInputs.filter(Boolean) : [];
+    const pendingInputs=requiredGeneratedInputs.map(id=>nodes.find(item=>item?.id===id)).filter(item=>item && !scriptProductionGeneratedImages(item).length);
+    if(pendingInputs.length){
+        const message=`请先完成该镜头的前置素材：${pendingInputs.map(item=>item.title || item.name || '未命名素材').join('、')}。`;
+        if(opts.cascade) throw new Error(message);
+        showErrorModal(message, '首帧素材尚未就绪');
+        return;
+    }
     if(gen.geminiCliImageNode){
         const configured = enforceGeminiCliImageNodeConfig(gen);
         if(configured.error){
@@ -18427,7 +18904,8 @@ async function runGenerator(genId, opts={}){
     }
     const cascadeTargetId = cascadeTargetIdFromOptions(opts);
     const sources = orderedSources(gen, generatorSources(gen));
-    const prompt = sources.map(s => s.prompt).filter(Boolean).join('\n\n');
+    const productionReferenceInstruction=String(gen?.scriptProduction?.referenceInstruction || '').trim();
+    const prompt = [productionReferenceInstruction,...sources.map(s => s.prompt).filter(Boolean)].filter(Boolean).join('\n\n');
     const refs = imageRefsOnly(sources.flatMap(s => s.refs || []));
     if(!prompt && !refs.length){ alert(tr('canvas.needPromptOrImage')); return; }
     const count = Math.max(1, Math.min(8, Number(gen.count || 1)));
@@ -18440,6 +18918,14 @@ async function runGenerator(genId, opts={}){
         size:await generatorSizeForRun(gen, refs),
         reference_images:refs.slice(0, CANVAS_REFERENCE_IMAGE_MAX)
     };
+    const textReplacePayload=gen?.opportunity?.taskNodeId
+        ? nodes.find(node => node.id === gen.opportunity.taskNodeId && opportunityNodeKind(node) === 'image_task')?.data?.annotation?.directApiPayload
+        : null;
+    if(textReplacePayload?.edit_mode === 'text_replace'){
+        payload.edit_mode='text_replace';
+        payload.source_url=String(textReplacePayload.source_url || '');
+        payload.text_regions=Array.isArray(textReplacePayload.text_regions) ? textReplacePayload.text_regions : [];
+    }
     const quality = normalizedImageQuality(gen.quality);
     if(quality) payload.quality = quality;
     let pendingIds = [];
@@ -19456,15 +19942,19 @@ async function callCanvasLLM(node, message, messages=[], options={}){
     let model = resolveChatModel(node.model || node.llmMsModel, llmProv);
     const isVideoAnalysis = isSeedanceVideoAnalysisNode(node);
     const isScriptRewrite = isVideoScriptRewriteNode(node);
+    const isScriptProduction = isScriptProductionNode(node);
     const scriptPhase = videoScriptPhase(node, options.videoScriptPhase);
     const requiresVideoFrames = isVideoAnalysis && (!isScriptRewrite || scriptPhase === 'analysis');
-    const preparedFrames = requiresVideoFrames ? seedanceVideoShotAnalysisFrameUrls(node) : [];
+    const requestedVideoShots=Array.isArray(options.videoShots) ? options.videoShots : seedanceVideoShotManifest(node);
+    const preparedFrames = requiresVideoFrames
+        ? requestedVideoShots.flatMap(shot=>[shot?.first_frame_url,shot?.last_frame_url]).filter(Boolean)
+        : [];
     // Only the separate frame-replacement node consumes identity references.
     const productImages = isVideoBreakdownNode(node) ? videoAnalysisProductUrls(node) : [];
     const characterImages = isVideoBreakdownNode(node) ? videoAnalysisCharacterUrls(node) : [];
-    const images = requiresVideoFrames && preparedFrames.length ? preparedFrames : (isScriptRewrite ? [] : llmInputImages(node));
-    const videos = requiresVideoFrames ? (preparedFrames.length ? [] : videoAnalysisVideoUrls(node)) : (isScriptRewrite ? [] : llmInputVideos(node));
-    const videoShots = requiresVideoFrames ? seedanceVideoShotManifest(node) : [];
+    const images = requiresVideoFrames && preparedFrames.length ? preparedFrames : ((isScriptRewrite || isScriptProduction) ? [] : llmInputImages(node));
+    const videos = requiresVideoFrames ? (preparedFrames.length ? [] : videoAnalysisVideoUrls(node)) : ((isScriptRewrite || isScriptProduction) ? [] : llmInputVideos(node));
+    const videoShots = requiresVideoFrames ? requestedVideoShots : [];
     const result = await cascadeFetch('/api/canvas-llm', {
         method:'POST',
         headers:{'Content-Type':'application/json'},
@@ -19474,7 +19964,7 @@ async function callCanvasLLM(node, message, messages=[], options={}){
             ms_model: llmProv === 'modelscope' ? model : '',
             provider: llmProv,
             system_prompt:isVideoAnalysis ? (node.systemPrompt || '') : (node.systemPrompt || 'You are a helpful assistant.'),
-            analysis_profile:isScriptRewrite ? (scriptPhase === 'analysis' ? 'seedance_video_script_analysis' : 'seedance_video_script_rewrite') : (isVideoAnalysis ? 'seedance_video_breakdown' : ''),
+            analysis_profile:isScriptProduction ? 'seedance_script_production' : (isScriptRewrite ? (scriptPhase === 'analysis' ? 'seedance_video_script_analysis' : 'seedance_video_script_rewrite') : (isVideoAnalysis ? 'seedance_video_breakdown' : '')),
             messages,
             images,
             videos,
@@ -19482,7 +19972,7 @@ async function callCanvasLLM(node, message, messages=[], options={}){
             product_images:productImages,
             character_images:characterImages,
             script_analysis:isScriptRewrite && scriptPhase === 'rewrite' ? videoScriptAnalysisContext(node) : {},
-            json_mode:(requiresVideoFrames && videoShots.length > 0) || (isScriptRewrite && scriptPhase === 'rewrite'),
+            json_mode:(requiresVideoFrames && videoShots.length > 0) || (isScriptRewrite && scriptPhase === 'rewrite') || isScriptProduction,
         })
     }, options).then(async r => {
         if(!r.ok){
@@ -19498,9 +19988,10 @@ async function runLLMNode(nodeId, opts={}){
     const cascadeTargetId = cascadeTargetIdFromOptions(opts);
     const isVideoAnalysis = isSeedanceVideoAnalysisNode(node);
     const isScriptRewrite = isVideoScriptRewriteNode(node);
+    const isScriptProduction = isScriptProductionNode(node);
     const scriptPhase = videoScriptPhase(node, opts.videoScriptPhase);
     const requiresVideoInput = isVideoAnalysis && (!isScriptRewrite || scriptPhase === 'analysis');
-    let input = isScriptRewrite ? String(node.userInput || '').trim() : (llmInputText(node) || node.userInput || '');
+    let input = isScriptProduction ? String(llmInputText(node) || node.videoProductionScript || '').trim() : (isScriptRewrite ? String(node.userInput || '').trim() : (llmInputText(node) || node.userInput || ''));
     // Stage one is evidence-only.  Do not let a pre-filled product brief leak
     // into the source-video observation request.
     if(isScriptRewrite && scriptPhase === 'analysis') input = '\u53ea\u5206\u6790\u8f93\u5165\u89c6\u9891\u4e2d\u53ef\u6838\u67e5\u7684\u955c\u5934\u3001\u53d9\u4e8b\u7ed3\u6784\u4e0e\u53ef\u89c1\u7d20\u6750\uff1b\u4e0d\u505a\u4eff\u5199\u3001\u4e0d\u690d\u5165\u4ea7\u54c1\u3002';
@@ -19526,6 +20017,11 @@ async function runLLMNode(nodeId, opts={}){
         ? '\u8bf7\u5bf9\u8f93\u5165\u89c6\u9891\u53ea\u505a\u53ef\u6838\u67e5\u7684\u7d20\u6750\u3001\u955c\u5934\u4e0e\u811a\u672c\u5206\u6790\u3002'
         : '请按视频拆解规范分析所附视频。';
     if(!input){
+        if(isScriptProduction){
+            const message='请直接粘贴剧本，或连接一个 Markdown / 文字素材卡。';
+            if(opts.cascade) throw new Error(message);
+            alert(message); return;
+        }
         if(opts.cascade) throw new Error('LLM 缺少提示词输入');
         alert(tr('canvas.needPromptToLLM')); return;
     }
@@ -19533,10 +20029,7 @@ async function runLLMNode(nodeId, opts={}){
     const generatedShotCards=[];
     try {
         if(requiresVideoInput){
-            await prepareSeedanceVideoBreakdown(node, {cascadeTargetId});
-            const preparedShots = seedanceVideoShotManifest(node);
-            const raw = await callCanvasLLM(node, input, [], {cascadeTargetId,videoScriptPhase:scriptPhase});
-            const result = parseSeedanceBreakdownResponse(raw);
+            const {result,preparedShots}=await runSeedanceVideoAnalysisBatches(node,input,{cascadeTargetId,videoScriptPhase:scriptPhase});
             if(isScriptRewrite){
                 node.videoScriptAnalysis=result;
                 node.videoScriptAnalysisShots=preparedShots;
@@ -19549,6 +20042,14 @@ async function runLLMNode(nodeId, opts={}){
             if(!isScriptRewrite && videoAnalysisReplacementRefs(node).length){
                 createSeedanceFrameReplacementTasks(node.id);
             }
+        } else if(isScriptProduction){
+            const brief=String(node.userInput || '').trim();
+            const message=['# 原始剧本', input, brief ? '# 制片要求与我品资料\n' + brief : ''].filter(Boolean).join('\n\n');
+            const raw=await callCanvasLLM(node,message,[],{cascadeTargetId});
+            const result=parseSeedanceBreakdownResponse(raw);
+            if(!Array.isArray(result?.shots) || !result.shots.length) throw new Error('剧本制片未返回镜头清单，请检查剧本中是否包含镜头或场景信息。');
+            generatedShotCards.push(...materializeVideoScriptRewriteCards(node,result,[]));
+            node.outputText=formatVideoScriptRewriteMarkdown(result,[]);
         } else if(isScriptRewrite){
             const preparedShots=Array.isArray(node.videoScriptAnalysisShots) && node.videoScriptAnalysisShots.length
                 ? node.videoScriptAnalysisShots : seedanceVideoShotManifest(node);
@@ -19563,7 +20064,7 @@ async function runLLMNode(nodeId, opts={}){
         node.runStatus = 'done'; node.runError = '';
         refreshNodes([node.id]);
         scheduleSave();
-        if(!opts.cascade && isVideoAnalysis && generatedShotCards.length){
+        if(!opts.cascade && (isVideoAnalysis || isScriptProduction) && generatedShotCards.length){
             setTimeout(()=>focusSeedanceVideoBreakdownCards(node.id), 40);
         }
     } catch(err) {
@@ -19575,6 +20076,7 @@ async function runLLMNode(nodeId, opts={}){
         }
         node.runStatus = 'failed'; node.runError = err.message || String(err);
         refreshNodes([node.id]);
+        scheduleSave();
         if(opts.cascade) throw err;
         alert(err.message || 'LLM 运行失败');
     }
@@ -20359,6 +20861,15 @@ async function createCanvasImageTask(payload, options={}){
     if(!res.ok) throw new Error(await responseErrorMessage(res, tr('canvas.generationFailed')));
     return res.json();
 }
+async function createCanvasImageUpscaleTask(payload, options={}){
+    const res = await cascadeFetch('/api/canvas-image-upscale-tasks', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(payload)
+    }, options);
+    if(!res.ok) throw new Error(await responseErrorMessage(res, '一键超清失败'));
+    return res.json();
+}
 async function createCanvasComfyTask(payload, options={}){
     const res = await cascadeFetch('/api/canvas-comfy-tasks', {
         method:'POST',
@@ -20579,7 +21090,7 @@ function failCanvasImageTask(taskId, message, taskData={}){
 function resumeCanvasImageTasks(){
     nodes.filter(n => n.type === 'output').forEach(out => {
         (out._pending || []).forEach(p => {
-            if(p.canvasTaskType === 'online-image' && p.canvasTaskId && !p.failed) pollCanvasImageTask(p.canvasTaskId, {cascadeTargetId:p.cascadeTargetId || ''});
+            if(['online-image','local-upscale','ai-upscale'].includes(p.canvasTaskType) && p.canvasTaskId && !p.failed) pollCanvasImageTask(p.canvasTaskId, {cascadeTargetId:p.cascadeTargetId || ''});
         });
     });
 }
@@ -20762,14 +21273,15 @@ function annotationSourceNode(context){
 }
 function appendAnnotationEditResult(result, context){
     const source = annotationSourceNode(context);
+    const textReplaceEdit = context?.options?.mode === 'text_replace';
     const out = {id:uid('out'), type:'output', x:source.x + 470, y:source.y, images:[]};
     const refs = context.payload?.reference_images || [{url:source.url, name:source.name || '原图', kind:'image'}];
     const run = {
-        prompt:context.payload?.prompt || '局部标注修改',
+        prompt:context.payload?.prompt || (textReplaceEdit ? 'AI 识别改字' : '局部标注修改'),
         refs,
         request:{provider_id:result.provider_id || context.payload?.provider_id || 'comfly', model:result.model || context.payload?.model || '', size:result.params?.size || context.payload?.size || '', quality:context.payload?.quality || 'auto'}
     };
-    const metas = (result.images || []).map(() => ({run, runMs:0, annotationEdit:true, annotations:context.annotations || []}));
+    const metas = (result.images || []).map(() => ({run, runMs:0, annotationEdit:!textReplaceEdit, textReplaceEdit, annotations:context.annotations || []}));
     nodes.push(out);
     connections.push({id:uid('c'), from:source.id, to:out.id});
     appendOutputImages(out, result.images || [], {url:source.url, name:source.name || '原图'}, metas);
@@ -20783,8 +21295,72 @@ function annotationBranchAnchor(context){
     const output = nodes.find(node => node.id === outputId && node.type === 'output');
     return output || annotationSourceNode(context);
 }
+function upscaleSourceNode(context={}){
+    const nodeId = String(context.nodeId || '').trim();
+    const directNode = nodes.find(node => node.id === nodeId && node.type === 'image' && node.url);
+    if(directNode) return directNode;
+    const outputId = String(context.outputNodeId || '').trim();
+    const outputNode = nodes.find(node => node.id === outputId && node.type === 'output');
+    if(outputNode && context.url) return outputNode;
+    const p = defaultPoint(-260, 0);
+    const source = {
+        id:uid('img'), type:'image', x:p.x, y:p.y,
+        url:String(context.url || ''), name:String(context.name || outputImageName(context.url || '')),
+        mediaKind:'image'
+    };
+    if(!source.url) return null;
+    nodes.push(source);
+    return source;
+}
+async function queueCanvasImageUpscale(context={}){
+    if(!ensureCanvas()) return null;
+    const sourceUrl = String(context.url || nodes.find(node => node.id === context.nodeId)?.url || currentOutputLightboxUrl || '').trim();
+    if(!sourceUrl || mediaKindForRef(sourceUrl) !== 'image') throw new Error('请选择一张图片素材后再执行一键超清。');
+    if(isMissingAssetUrl(sourceUrl)) throw new Error('原图文件缺失，无法生成 2K 素材。');
+    const anchor = upscaleSourceNode({...context, url:sourceUrl});
+    if(!anchor) throw new Error('未找到原始图片素材。');
+    const sourceName = String(context.name || anchor.name || outputImageName(sourceUrl)).trim();
+    pushUndo();
+    const branch = {
+        id:uid('gen'), type:'generator', localUpscale:true,
+        x:Number(anchor.x || 0) + 470, y:Number(anchor.y || 0),
+        apiProvider:'runninghub', model:'workflow:2058824859437850625', ratio:'source', resolution:'2k', quality:'high', count:1,
+        inputs:[], running:true, runStatus:'queued', runError:'', upscaleSourceId:anchor.id
+    };
+    nodes.push(branch);
+    connections.push({id:uid('c'), from:anchor.id, to:branch.id});
+    const out = outputForNode(branch, 460);
+    if(!out) throw new Error('无法创建超清结果素材卡。');
+    const run = runSnapshot(branch, 'SeedVR2 AI 超清 2K：恢复真实可见细节并抑制压缩噪点，保持构图、主体与文字不变。', [{url:sourceUrl, name:sourceName, kind:'image'}]);
+    run.taskLabel = 'SeedVR2 AI 超清 2K';
+    run.request = {operation:'ai_upscale_2k', source_url:sourceUrl, target_long_edge:2048, preserve_original:true, workflow_id:'2058824859437850625', fallback:'disabled'};
+    render();
+    scheduleSave();
+    try {
+        const task = await createCanvasImageUpscaleTask({source_url:sourceUrl, source_name:sourceName, target_long_edge:2048});
+        if(!task?.task_id) throw new Error('一键超清任务未返回任务 ID');
+        const pendingId = uid('upscale_pending');
+        out._pending = [...(out._pending || []), makePendingForRun(pendingId, run, branch, {
+            refs:run.refs, requestSize:'2K'
+        }, {
+            canvasTaskId:task.task_id, canvasTaskType:'ai-upscale', providerId:'runninghub', model:'workflow:2058824859437850625', localUpscale:true
+        })];
+        refreshRunNodes(branch, out);
+        scheduleSave();
+        void pollCanvasImageTask(task.task_id);
+        return {task_id:task.task_id, branch_id:branch.id, output_id:out.id};
+    } catch(error) {
+        nodes = nodes.filter(node => node.id !== branch.id && node.id !== out.id);
+        connections = connections.filter(conn => conn.from !== branch.id && conn.to !== branch.id && conn.from !== out.id && conn.to !== out.id);
+        render();
+        scheduleSave();
+        throw error;
+    }
+}
 async function queueNormalAnnotationApiEdit(payload, context){
     const anchor = annotationBranchAnchor(context);
+    const textReplaceEdit = context?.options?.mode === 'text_replace';
+    const editLabel = textReplaceEdit ? 'AI 识别改字' : '圈选修改';
     const sourceRunId = String(context?.options?.saimaRunId || '');
     const anchorSaima = anchor?.saima || {};
     const sourceVersion = (anchorSaima.resultVersions || []).find(version => version?.run_id === sourceRunId) || null;
@@ -20802,13 +21378,13 @@ async function queueNormalAnnotationApiEdit(payload, context){
     const image2 = annotationRunDefaults();
     const providerId = image2.providerId;
     const model = image2.model;
-    if(!providerId || !model) throw new Error('圈选修改需要已配置的 Image 2（gpt-image-2）API，请先在 API 设置中启用该图像模型。');
+    if(!providerId || !model) throw new Error(`${editLabel}需要已配置的 Image 2（gpt-image-2）API，请先在 API 设置中启用该图像模型。`);
     pushUndo();
     const branch = {
         id:uid('gen'), type:'generator', x:Number(anchor.x || 0) + 470, y:Number(anchor.y || 0) + 180,
         apiProvider:providerId, model, ratio:'custom', resolution:'auto', customRatio:'', customSize:payload.size || '1024x1024',
         customRatioWidth:'', customRatioHeight:'', customWidth:'', customHeight:'', inputs:[],
-        annotationEdit:true, annotationSourceId:anchor.id, running:true, runStatus:'queued', runError:''
+        annotationEdit:!textReplaceEdit, textReplaceEdit, annotationSourceId:anchor.id, running:true, runStatus:'queued', runError:''
     };
     if(saimaRework){
         branch.saima = {...saimaRework};
@@ -20846,7 +21422,7 @@ async function queueNormalAnnotationApiEdit(payload, context){
         if(!task?.task_id) throw new Error('API 生图任务未返回任务 ID');
         const pendingId = uid('annotation_pending');
         out._pending = [...(out._pending || []), makePendingForRun(pendingId, run, branch, {refs:payload.reference_images || [], requestSize:payload.size}, {
-            canvasTaskId:task.task_id, canvasTaskType:'online-image', providerId, model, annotationEdit:true
+            canvasTaskId:task.task_id, canvasTaskType:'online-image', providerId, model, annotationEdit:!textReplaceEdit, textReplaceEdit
         })];
         refreshRunNodes(branch, out);
         scheduleSave();
@@ -20861,16 +21437,16 @@ async function queueNormalAnnotationApiEdit(payload, context){
         throw error;
     }
 }
-function openImageAnnotationForCanvasImage(nodeId){
+function openImageAnnotationForCanvasImage(nodeId, mode='annotation_edit'){
     const node = nodes.find(item => item.id === nodeId);
     if(!node?.url || mediaKindForNode(node) !== 'image') return;
     const defaults = annotationRunDefaults(null);
     ImageAnnotationEditor?.open({
-        url:node.url, name:node.name || outputImageName(node.url), sourceNodeId:node.id, ...defaults,
+        url:node.url, name:node.name || outputImageName(node.url), sourceNodeId:node.id, mode, ...defaults,
         queueApiEdit:queueNormalAnnotationApiEdit
     });
 }
-function openOutputAnnotationEditor(){
+function openOutputAnnotationEditor(mode='annotation_edit'){
     if(!currentOutputLightboxUrl || mediaKindForRef(currentOutputLightboxUrl) !== 'image') return;
     const sourceUrl = currentOutputLightboxUrl;
     const sourceName = outputImageName(sourceUrl);
@@ -20881,7 +21457,7 @@ function openOutputAnnotationEditor(){
     const opportunityTask = nodes.find(node => node.id === opportunityTaskId && opportunityNodeKind(node) === 'image_task');
     closeOutputLightbox();
     ImageAnnotationEditor?.open({
-        url:sourceUrl, name:sourceName, sourceNodeId:'', sourceOutputNodeId:out?.id || '', ...defaults,
+        url:sourceUrl, name:sourceName, sourceNodeId:'', sourceOutputNodeId:out?.id || '', mode, ...defaults,
         opportunityTaskNodeId:opportunityTask?.id || '',
         queueApiEdit:opportunityTask ? queueOpportunityAnnotationEdit : queueNormalAnnotationApiEdit
     });
@@ -21548,6 +22124,18 @@ function initOutputCompareEvents(){
     window.addEventListener('touchend', () => { outputCompareDrag = false; });
 }
 outputAnnotationBtn?.addEventListener('click', event => { event.stopPropagation(); openOutputAnnotationEditor(); });
+outputTextReplaceBtn?.addEventListener('click', event => { event.stopPropagation(); openOutputAnnotationEditor('text_replace'); });
+outputUpscaleBtn?.addEventListener('click', event => {
+    event.stopPropagation();
+    if(!currentOutputLightboxUrl || mediaKindForRef(currentOutputLightboxUrl) !== 'image') return;
+    const source = currentOutputLightboxOutId ? nodes.find(node => node.id === currentOutputLightboxOutId) : null;
+    void queueCanvasImageUpscale({
+        url:currentOutputLightboxUrl,
+        name:outputImageName(currentOutputLightboxUrl),
+        nodeId:source?.type === 'image' ? source.id : '',
+        outputNodeId:source?.type === 'output' ? source.id : ''
+    }).catch(error => showErrorModal(error?.message || String(error), '一键超清失败'));
+});
 outputLayerComposeBtn?.addEventListener('click', event => {
     event.stopPropagation();
     if(!currentOutputLightboxUrl || mediaKindForRef(currentOutputLightboxUrl) !== 'image') return;
@@ -21575,6 +22163,8 @@ function openOutputLightbox(url, out){
     }
     const videoMode = mediaKindForOutputItem(meta && Object.keys(meta).length ? {...meta, url} : url) === 'video';
     if(outputAnnotationBtn) outputAnnotationBtn.style.display = videoMode ? 'none' : '';
+    if(outputTextReplaceBtn) outputTextReplaceBtn.style.display = videoMode ? 'none' : '';
+    if(outputUpscaleBtn) outputUpscaleBtn.style.display = videoMode ? 'none' : '';
     if(outputLayerComposeBtn) outputLayerComposeBtn.style.display = videoMode ? 'none' : '';
     outputLightboxImg.style.display = videoMode ? 'none' : 'block';
     outputLightboxVideo.style.display = videoMode ? 'block' : 'none';

@@ -1810,6 +1810,12 @@ body.theme-dark .opportunity-result-reader-content th { background:var(--soft); 
 .gemini-web-result span{display:block;overflow:hidden;padding:5px 7px;color:var(--muted);font-size:10px;font-weight:700;text-overflow:ellipsis;white-space:nowrap;}
 .theme-dark .gemini-web-note{border-color:rgba(96,165,250,.28);background:rgba(30,58,138,.18);}
 .theme-dark .gemini-web-ref-list,.theme-dark .gemini-web-result{border-color:var(--line);}
+/* AI super-resolution task: makes the non-destructive branch readable without
+   introducing a second visual system for generator cards. */
+.generator-local-upscale-source{display:flex;align-items:center;gap:9px;min-width:0;margin:2px 0 10px;padding:7px;border:1px solid var(--line);border-radius:9px;background:var(--soft);}
+.generator-local-upscale-source img{display:block;flex:0 0 auto;width:42px;height:42px;object-fit:cover;border-radius:6px;background:var(--card-solid);}
+.generator-local-upscale-source span{min-width:0;overflow:hidden;color:var(--muted);font-size:10.5px;font-weight:750;text-overflow:ellipsis;white-space:nowrap;}
+.theme-dark .generator-local-upscale-source{background:var(--soft-2);}
 /* Local CLI capability note: keeps model and modality limits explicit inside LLM nodes. */
 .llm-cli-capability-note{display:flex;align-items:flex-start;gap:6px;margin:7px 0 0;padding:7px 9px;border:1px solid rgba(99,102,241,.24);border-radius:10px;background:rgba(99,102,241,.055);color:var(--muted);font-size:10px;line-height:1.45;}
 .llm-cli-capability-note i,.llm-cli-capability-note svg{flex:0 0 auto;margin-top:1px;color:#4f46e5;}
